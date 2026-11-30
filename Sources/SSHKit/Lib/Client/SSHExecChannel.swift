@@ -4,8 +4,13 @@ import NIOSSH
 /// A running remote command: async byte streams for stdout/stderr, a writer for stdin, and the
 /// exit status once the remote command finishes. Backs `ssh host command` (`SSHCommand`/`ssh`
 /// land in #114) and the GitKit SSH transport (#113).
+///
+/// Cancelling a task waiting in any method here closes the whole SSH connection: a pending write
+/// or exit status only settles once the peer cooperates, or once the connection is gone, and SSH
+/// gives no way to abandon one channel's wait without the peer.
 public final class SSHExecChannel: @unchecked Sendable {
     private let channel: Channel
+    private let connection: Channel
     private let exitStatusPromise: EventLoopPromise<Int32>
 
     /// Bytes from the remote command's stdout.
@@ -25,9 +30,11 @@ public final class SSHExecChannel: @unchecked Sendable {
         stdout: AsyncStream<[UInt8]>,
         stderr: AsyncStream<[UInt8]>,
         exitStatusPromise: EventLoopPromise<Int32>,
+        connection: Channel,
         hasPseudoTerminal: Bool = false
     ) {
         self.channel = channel
+        self.connection = connection
         self.stdout = stdout
         self.stderr = stderr
         self.exitStatusPromise = exitStatusPromise
@@ -38,12 +45,13 @@ public final class SSHExecChannel: @unchecked Sendable {
     public func write(_ bytes: [UInt8]) async throws {
         var buffer = self.channel.allocator.buffer(capacity: bytes.count)
         buffer.writeBytes(bytes)
-        try await self.channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(buffer))).get()
+        try await self.waitAbortingOnCancel(
+            self.channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(buffer))))
     }
 
     /// Half-closes stdin (sends EOF), the way closing the write end of `ssh`'s stdin does.
     public func closeStdin() async throws {
-        try await self.channel.close(mode: .output).get()
+        try await self.waitAbortingOnCancel(self.channel.close(mode: .output))
     }
 
     /// Notifies the peer of a local terminal resize (RFC 4254 §6.7, `window-change`) — only
@@ -51,25 +59,36 @@ public final class SSHExecChannel: @unchecked Sendable {
     /// sent from `client_check_window_change()`'s `SIGWINCH` poll (`clientloop.c`). `wantReply` is
     /// always false for this request, matching OpenSSH.
     public func sendWindowChange(columns: Int, rows: Int, pixelWidth: Int = 0, pixelHeight: Int = 0) async throws {
-        try await self.channel.triggerUserOutboundEvent(
+        try await self.waitAbortingOnCancel(self.channel.triggerUserOutboundEvent(
             SSHChannelRequestEvent.WindowChangeRequest(
                 terminalCharacterWidth: columns,
                 terminalRowHeight: rows,
                 terminalPixelWidth: pixelWidth,
                 terminalPixelHeight: pixelHeight)
-        ).get()
+        ))
     }
 
     /// Suspends until the remote command exits, then returns its exit status.
     public var exitStatus: Int32 {
         get async throws {
-            try await self.exitStatusPromise.futureResult.get()
+            try await self.waitAbortingOnCancel(self.exitStatusPromise.futureResult)
         }
     }
 
     /// Suspends until the channel has fully closed (after stdout/stderr finish and the exit
     /// status is known).
     public func waitUntilClosed() async throws {
-        try await self.channel.closeFuture.get()
+        try await self.waitAbortingOnCancel(self.channel.closeFuture)
+    }
+
+    /// Cancellation closes the connection, which settles `future` (NIOSSH fails the channel's
+    /// pending writes and the handler fails its exit status), then surfaces as `CancellationError`.
+    private func waitAbortingOnCancel<T: Sendable>(_ future: EventLoopFuture<T>) async throws -> T {
+        do {
+            return try await future.get(tearingDownOnCancel: { [connection] in connection.close(promise: nil) })
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
     }
 }

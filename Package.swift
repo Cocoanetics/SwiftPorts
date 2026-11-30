@@ -1434,7 +1434,11 @@ let package = Package(
         ),
         .testTarget(
             name: "SSHKitTests",
-            dependencies: ["SSHKit", "SSHTestSupport"],
+            dependencies: [
+                "SSHKit", "SSHTestSupport",
+                // `EmbeddedChannel`, for `SSHClientCancellationTests`' socket-adoption race.
+                .product(name: "NIOEmbedded", package: "swift-nio"),
+            ],
             resources: [
                 .copy("Fixtures"),
             ]
@@ -1504,6 +1508,12 @@ let package = Package(
             name: "GitKitSSHTests",
             dependencies: [
                 "GitKitSSH", "SSHKit", "ForgeKit", "SSHTestSupport", .product(name: "GitKit", package: "GitKit"),
+                // Issue #300's stalled-push regression drives real pushes through SwiftGit's
+                // native-operation boundary; its loopback peer is a bare NIO listener.
+                "SwiftGit",
+                .product(name: "ShellKit", package: "ShellKit"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
             ]
         ),
 

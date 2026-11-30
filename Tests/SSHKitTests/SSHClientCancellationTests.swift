@@ -1,0 +1,181 @@
+// Gated off Windows like `SSHClientTests`: a client-side `NIOSSHHandler` traps in swift-nio-ssh's
+// CSPRNG there (see Docs/SSH.md).
+#if !os(Windows)
+import Foundation
+import NIOCore
+import NIOEmbedded
+import NIOSSH
+import Testing
+
+@testable import SSHKit
+
+/// Issue #300: `EventLoopFuture.get()` ignores task cancellation, so every wait `SSHClient` and
+/// `SSHExecChannel` make on a NIO future has to tear the connection down when cancelled — and the
+/// teardown, not abandonment, is what has to end the wait. Each test cancels a wait that a stalled
+/// peer would otherwise hold forever, then proves the socket closed and the event-loop group
+/// shut down. A watchdog shuts the peer down if a regression never settles the wait, so the
+/// suite fails instead of hanging; each test asserts it was not needed.
+@Suite("SSHClient cancellation")
+struct SSHClientCancellationTests {
+    @Test("cancelled before socket acquisition: no connection attempt, no event-loop group")
+    func cancelledBeforeSocketAcquisition() async throws {
+        let listener = try await SilentTCPListener.start()
+        defer { Task { try? await listener.shutdown() } }
+        let shutdowns = DispatchSemaphore(value: 0)
+        let observer: @Sendable () -> Void = { shutdowns.signal() }
+        let port = listener.port
+
+        let task = Task {
+            try await SSHClient.$eventLoopGroupShutdownObserver.withValue(observer) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await Self.connect(port: port, knownHosts: KnownHostsStore())
+            }
+        }
+
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await signalled(listener.accepted, timeout: 0.3) == false)
+        #expect(await signalled(shutdowns, timeout: 0.3) == false)
+    }
+
+    @Test("a stalled handshake ends on cancellation, closing the socket and the event-loop group")
+    func stalledHandshake() async throws {
+        let listener = try await SilentTCPListener.start()
+        defer { Task { try? await listener.shutdown() } }
+        let shutdowns = DispatchSemaphore(value: 0)
+        let observer: @Sendable () -> Void = { shutdowns.signal() }
+        let port = listener.port
+
+        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await listener.shutdown() } }
+        let task = Task {
+            try await SSHClient.$eventLoopGroupShutdownObserver.withValue(observer) {
+                try await Self.connect(port: port, knownHosts: KnownHostsStore())
+            }
+        }
+        #expect(await signalled(listener.accepted))
+
+        let start = ContinuousClock.now
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(await signalled(listener.closed))
+        #expect(await signalled(shutdowns))
+        #expect(watchdog.disarm() == false)
+    }
+
+    @Test("a stalled session establishment ends on cancellation and closes the connection")
+    func stalledSessionEstablishment() async throws {
+        let server = try await InProcessSSHServer.start(authentication: .stall)
+        defer { Task { try? await server.shutdown() } }
+        let shutdowns = DispatchSemaphore(value: 0)
+        let observer: @Sendable () -> Void = { shutdowns.signal() }
+        let client = try await SSHClient.$eventLoopGroupShutdownObserver.withValue(observer) {
+            try await Self.connect(to: server)
+        }
+
+        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+        let task = Task { try await client.exec("git-upload-pack '/repo.git'") }
+        #expect(await signalled(server.parkedAuthentication.parked))
+
+        let start = ContinuousClock.now
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(await signalled(server.connectionClosed))
+        #expect(watchdog.disarm() == false)
+
+        try await client.close()
+        #expect(await signalled(shutdowns))
+    }
+
+    @Test("a pending exit status settles on cancellation and the output streams finish")
+    func pendingExitStatus() async throws {
+        let server = try await InProcessSSHServer.start(authentication: .acceptAnyPublicKey, execBehavior: .stall)
+        defer { Task { try? await server.shutdown() } }
+        let client = try await Self.connect(to: server)
+        let exec = try await client.exec("git-upload-pack '/repo.git'")
+
+        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+        let task = Task { try await exec.exitStatus }
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await signalled(server.connectionClosed))
+        #expect(watchdog.disarm() == false)
+        for await _ in exec.stdout {}
+        for await _ in exec.stderr {}
+        try await client.close()
+    }
+
+    @Test("a write the peer never drains settles on cancellation")
+    func pendingWrite() async throws {
+        let server = try await InProcessSSHServer.start(authentication: .acceptAnyPublicKey, execBehavior: .stall)
+        defer { Task { try? await server.shutdown() } }
+        let client = try await Self.connect(to: server)
+        let exec = try await client.exec("git-receive-pack '/repo.git'")
+
+        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+        // Twice the peer's 8 MiB channel window (swift-nio-ssh: 128 KiB packets × 64), which it
+        // never replenishes.
+        let task = Task { try await exec.write([UInt8](repeating: 0x61, count: 16 << 20)) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await signalled(server.connectionClosed))
+        #expect(watchdog.disarm() == false)
+        try await client.close()
+    }
+
+    @Test("a socket adopted after cancellation won is closed, and cancellation closes an adopted one",
+          arguments: [false, true])
+    func lateSocket(cancelFirst: Bool) throws {
+        let attempt = SSHConnectionAttempt()
+        let channel = EmbeddedChannel()
+        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).wait()
+        #expect(channel.isActive)
+
+        if cancelFirst {
+            attempt.cancel()
+            #expect(attempt.adopt(channel) == false)
+        } else {
+            #expect(attempt.adopt(channel))
+            #expect(channel.isActive)
+            attempt.cancel()
+        }
+        #expect(channel.isActive == false)
+    }
+
+    private static func connect(to server: InProcessSSHServer) async throws -> SSHClient {
+        var knownHosts = KnownHostsStore()
+        knownHosts.recordNewHost(
+            SSHKnownHostsName.make(host: "127.0.0.1", port: server.port),
+            publicKey: server.hostKey.publicKey,
+            hashed: false
+        )
+        return try await self.connect(port: server.port, knownHosts: knownHosts)
+    }
+
+    private static func connect(port: Int, knownHosts: KnownHostsStore) async throws -> SSHClient {
+        let identity = try await IdentityLoader.load(path: SSHKitFixtures.path("id_ed25519_test"))
+        return try await SSHClient.connect(
+            host: "127.0.0.1",
+            port: port,
+            username: "sshkit-tests",
+            identities: [identity],
+            knownHosts: knownHosts,
+            strictHostKeyChecking: .yes
+        )
+    }
+}
+
+/// Waits for `semaphore` on a plain OS thread, so a stalled regression cannot also stall the
+/// cooperative pool the test itself runs on.
+private func signalled(_ semaphore: DispatchSemaphore, timeout: Double = 5) async -> Bool {
+    await withCheckedContinuation { continuation in
+        Thread.detachNewThread {
+            continuation.resume(returning: semaphore.wait(timeout: .now() + timeout) == .success)
+        }
+    }
+}
+#endif

@@ -1,3 +1,4 @@
+import Foundation
 import NIOCore
 import NIOPosix
 import NIOSSH
@@ -12,13 +13,24 @@ import NIOSSH
 /// client-side channel plumbing end-to-end without depending on a host shell.
 final class InProcessSSHServer: @unchecked Sendable {
     let hostKey: NIOSSHPrivateKey
+    /// Signalled as each client connection opens and closes.
+    let connectionOpened: DispatchSemaphore
+    let connectionClosed: DispatchSemaphore
+    /// Authentication replies held back by `.stall`.
+    let parkedAuthentication: ParkedAuthenticationResponses
     private let group: EventLoopGroup
     private let channel: Channel
 
-    private init(hostKey: NIOSSHPrivateKey, group: EventLoopGroup, channel: Channel) {
+    private init(
+        hostKey: NIOSSHPrivateKey, group: EventLoopGroup, channel: Channel, connectionOpened: DispatchSemaphore,
+        connectionClosed: DispatchSemaphore, parkedAuthentication: ParkedAuthenticationResponses
+    ) {
         self.hostKey = hostKey
         self.group = group
         self.channel = channel
+        self.connectionOpened = connectionOpened
+        self.connectionClosed = connectionClosed
+        self.parkedAuthentication = parkedAuthentication
     }
 
     var port: Int {
@@ -31,16 +43,22 @@ final class InProcessSSHServer: @unchecked Sendable {
     ) async throws -> InProcessSSHServer {
         let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let connectionOpened = DispatchSemaphore(value: 0)
+        let connectionClosed = DispatchSemaphore(value: 0)
+        let parkedAuthentication = ParkedAuthenticationResponses()
 
         let bootstrap = ServerBootstrap(group: group)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(
+                        ConnectionLifecycleRecorder(opened: connectionOpened, closed: connectionClosed))
+                    try channel.pipeline.syncOperations.addHandler(
                         NIOSSHHandler(
                             role: .server(
                                 .init(
                                     hostKeys: [hostKey],
-                                    userAuthDelegate: ServerAuthenticationDelegate(policy: authentication)
+                                    userAuthDelegate: ServerAuthenticationDelegate(
+                                        policy: authentication, parked: parkedAuthentication)
                                 )
                             ),
                             allocator: channel.allocator,
@@ -57,6 +75,8 @@ final class InProcessSSHServer: @unchecked Sendable {
                                             FixedResponseExecHandler(acceptsPseudoTerminal: false))
                                     case .echoStdin:
                                         try childChannel.pipeline.syncOperations.addHandler(EchoStdinExecHandler())
+                                    case .stall:
+                                        try childChannel.pipeline.syncOperations.addHandler(StalledExecHandler())
                                     }
                                 }
                             }
@@ -66,10 +86,13 @@ final class InProcessSSHServer: @unchecked Sendable {
             }
 
         let channel = try await bootstrap.bind(host: "127.0.0.1", port: 0).get()
-        return InProcessSSHServer(hostKey: hostKey, group: group, channel: channel)
+        return InProcessSSHServer(
+            hostKey: hostKey, group: group, channel: channel, connectionOpened: connectionOpened,
+            connectionClosed: connectionClosed, parkedAuthentication: parkedAuthentication)
     }
 
     func shutdown() async throws {
+        self.parkedAuthentication.failAll()
         try await self.channel.close().get()
         try await self.group.shutdownGracefully()
     }
@@ -77,6 +100,8 @@ final class InProcessSSHServer: @unchecked Sendable {
     enum AuthenticationPolicy {
         case acceptAnyPublicKey
         case rejectAll
+        /// Never answers a user-authentication request, stalling session establishment.
+        case stall
     }
 
     /// Which test exec handler a child `.session` channel gets. `.fixedResponse` (the default)
@@ -91,5 +116,7 @@ final class InProcessSSHServer: @unchecked Sendable {
         /// `SSHClient.requestPseudoTerminal`.
         case rejectPseudoTerminal
         case echoStdin
+        /// See `StalledExecHandler`.
+        case stall
     }
 }
