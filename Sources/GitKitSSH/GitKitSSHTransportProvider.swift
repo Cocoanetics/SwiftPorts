@@ -10,12 +10,25 @@ import SSHKit
 /// `IdentityFile`/`UserKnownHostsFile`/`StrictHostKeyChecking`) resolves
 /// for that host.
 public struct GitKitSSHTransportProvider: GitSSHTransportProvider {
-    private let sshConfigPath: String
+    /// Connects and starts the remote command. Internal seam: tests supply
+    /// sessions they control.
+    typealias Connector = @Sendable (
+        _ host: String, _ port: Int?, _ user: String?, _ remoteCommand: String
+    ) async throws -> any GitKitSSHSession
+
+    private let connect: Connector
 
     /// - parameter sshConfigPath: defaults to `~/.ssh/config`, exactly
     ///   like `ssh(1)` with no `-F`.
     public init(sshConfigPath: String = "~/.ssh/config") {
-        self.sshConfigPath = sshConfigPath
+        self.connect = { host, port, user, remoteCommand in
+            try await Self.connect(
+                host: host, port: port, user: user, remoteCommand: remoteCommand, sshConfigPath: sshConfigPath)
+        }
+    }
+
+    init(connect: @escaping Connector) {
+        self.connect = connect
     }
 
     public func openChannel(
@@ -24,25 +37,30 @@ public struct GitKitSSHTransportProvider: GitSSHTransportProvider {
         user: String?,
         command: GitSSHCommand
     ) throws -> GitSSHChannel {
-        try BlockingBridge.runBlocking {
-            try await Self.connect(
-                host: host, port: port, user: user, command: command, sshConfigPath: sshConfigPath)
+        let remoteCommand = Self.remoteCommand(for: command)
+        // The bridge inherits the native operation's cancellation. A
+        // connection that completes after cancellation won is never handed
+        // to libgit2, so close it here, on libgit2's thread.
+        let open: @Sendable () async throws -> GitKitSSHChannel = { [connect] in
+            GitKitSSHChannel(session: try await connect(host, port, user, remoteCommand))
         }
+        return try BlockingBridge.runBlocking(onDiscard: { $0.close() }, open)
     }
 
     private static func connect(
         host: String,
         port: Int?,
         user: String?,
-        command: GitSSHCommand,
+        remoteCommand: String,
         sshConfigPath: String
-    ) async throws -> GitKitSSHChannel {
+    ) async throws -> any GitKitSSHSession {
+        // Both steps end promptly on cancellation: SSHKit closes the socket.
         let client = try await SSHClient.connect(
             host: host, port: port, user: user, configPath: sshConfigPath)
 
         do {
-            let exec = try await client.exec(Self.remoteCommand(for: command))
-            return GitKitSSHChannel(client: client, exec: exec)
+            let exec = try await client.exec(remoteCommand)
+            return GitKitSSHExecSession(client: client, exec: exec)
         } catch {
             try? await client.close()
             throw error

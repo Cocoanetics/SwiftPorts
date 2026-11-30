@@ -43,6 +43,10 @@ final class Libgit2Turnstile: @unchecked Sendable {
 
     private let latches: Latches
 
+    /// Test latch for ``shared``, whose instance latches are fixed: runs, outside the lock, once
+    /// a waiter registered from a task carrying this value has queued behind the running turn.
+    @TaskLocal static var queuedLatch: (@Sendable () -> Void)?
+
     init(latches: Latches = Latches()) {
         self.latches = latches
     }
@@ -75,6 +79,7 @@ final class Libgit2Turnstile: @unchecked Sendable {
             waiting.append(waiter)
             lock.unlock()
             latches.queued?()
+            Self.queuedLatch?()
         } else {
             busy = true
             waiter.state = .granted

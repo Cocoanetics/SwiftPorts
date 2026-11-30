@@ -1,6 +1,5 @@
 import ForgeKit
 import GitKit
-@_spi(GitKitSSH) import SSHKit
 
 /// Bridges one SSHKit exec channel to GitKit's synchronous
 /// ``GitSSHChannel`` contract. libgit2 calls `read`/`write`/`close`
@@ -8,18 +7,21 @@ import GitKit
 /// (see `SSHSubtransportContext` in GitKit's `SSHTransportBridge.swift`)
 /// — so the unsynchronized mutable state below (`pendingStdout`, the
 /// stdout iterator) is safe despite not being statically `Sendable`.
+///
+/// Every wait runs in a bridge that inherits the native operation's
+/// cancellation (`BlockingBridgeCancellationScope`). Cancelling it aborts
+/// the SSH connection, so a stalled peer cannot hold libgit2's thread —
+/// and with it the libgit2 turn — after the operation was cancelled.
 final class GitKitSSHChannel: GitSSHChannel, @unchecked Sendable {
-    private let client: SSHClient
-    private let exec: SSHExecChannel
+    private let session: any GitKitSSHSession
     private var stdoutIterator: AsyncStream<[UInt8]>.Iterator
     private var pendingStdout: [UInt8] = []
     private let stderrCollector: GitKitSSHStderrCollector
 
-    init(client: SSHClient, exec: SSHExecChannel) {
-        self.client = client
-        self.exec = exec
-        self.stdoutIterator = exec.stdout.makeAsyncIterator()
-        self.stderrCollector = GitKitSSHStderrCollector(stream: exec.stderr)
+    init(session: any GitKitSSHSession) {
+        self.session = session
+        self.stdoutIterator = session.stdout.makeAsyncIterator()
+        self.stderrCollector = GitKitSSHStderrCollector(stream: session.stderr)
     }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
@@ -29,8 +31,8 @@ final class GitKitSSHChannel: GitSSHChannel, @unchecked Sendable {
         // chunk; skip over it rather than treating it as EOF (`nil` is
         // the only true end-of-stream signal).
         while pendingStdout.isEmpty {
-            guard let chunk = try BlockingBridge.runBlocking({ await self.stdoutIterator.next() }) else {
-                try BlockingBridge.runBlocking { try await self.failIfRemoteCommandFailed() }
+            guard let chunk = try bridge({ await self.stdoutIterator.next() }) else {
+                try bridge { try await self.failIfRemoteCommandFailed() }
                 return 0
             }
             pendingStdout = chunk
@@ -47,11 +49,25 @@ final class GitKitSSHChannel: GitSSHChannel, @unchecked Sendable {
     func write(_ buffer: UnsafeRawBufferPointer) throws {
         guard let base = buffer.baseAddress, buffer.count > 0 else { return }
         let bytes = [UInt8](UnsafeRawBufferPointer(start: base, count: buffer.count))
-        try BlockingBridge.runBlocking { try await self.exec.write(bytes) }
+        try bridge { try await self.session.write(bytes) }
     }
 
+    /// Runs on libgit2's thread, outside any (possibly cancelled) bridge.
     func close() {
-        try? self.client.closeSynchronously()
+        session.close()
+    }
+
+    /// Bridges one wait on the session. SwiftNIO's futures ignore task
+    /// cancellation, so cancelling the bridge aborts the connection, which
+    /// settles the wait.
+    private func bridge<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) throws -> T {
+        try BlockingBridge.runBlocking { [session] in
+            try await withTaskCancellationHandler {
+                try await operation()
+            } onCancel: {
+                session.abort()
+            }
+        }
     }
 
     /// Called once `stdout` hits EOF. The exit status and any stderr the
@@ -64,7 +80,7 @@ final class GitKitSSHChannel: GitSSHChannel, @unchecked Sendable {
     /// found") through GitKit's error path instead of the generic
     /// EOF/protocol failure libgit2 would otherwise report.
     private func failIfRemoteCommandFailed() async throws {
-        let status = (try? await exec.exitStatus) ?? 0
+        let status = (try? await session.exitStatus) ?? 0
         guard status != 0 else { return }
         let stderrText = await stderrCollector.waitAndDrain()
         throw GitKitSSHRemoteCommandError(exitStatus: status, stderrText: stderrText)
