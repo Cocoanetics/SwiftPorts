@@ -3,11 +3,9 @@ import NIOSSH
 
 final class ServerAuthenticationDelegate: NIOSSHServerUserAuthenticationDelegate {
     private let policy: InProcessSSHServer.AuthenticationPolicy
-    private let channel: Channel
 
-    init(policy: InProcessSSHServer.AuthenticationPolicy, channel: Channel) {
+    init(policy: InProcessSSHServer.AuthenticationPolicy) {
         self.policy = policy
-        self.channel = channel
     }
 
     var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods { .publicKey }
@@ -21,11 +19,6 @@ final class ServerAuthenticationDelegate: NIOSSHServerUserAuthenticationDelegate
             responsePromise.succeed(.success)
         case .rejectAll:
             responsePromise.succeed(.failure)
-        case .holdResponse(let requested):
-            self.channel.closeFuture.whenComplete { _ in
-                responsePromise.fail(ChannelError.alreadyClosed)
-            }
-            requested()
         }
     }
 }

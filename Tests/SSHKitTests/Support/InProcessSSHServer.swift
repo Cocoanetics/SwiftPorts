@@ -40,8 +40,7 @@ final class InProcessSSHServer: @unchecked Sendable {
                             role: .server(
                                 .init(
                                     hostKeys: [hostKey],
-                                    userAuthDelegate: ServerAuthenticationDelegate(
-                                        policy: authentication, channel: channel)
+                                    userAuthDelegate: ServerAuthenticationDelegate(policy: authentication)
                                 )
                             ),
                             allocator: channel.allocator,
@@ -78,8 +77,6 @@ final class InProcessSSHServer: @unchecked Sendable {
     enum AuthenticationPolicy {
         case acceptAnyPublicKey
         case rejectAll
-        /// Leaves authentication pending until the client disconnects.
-        case holdResponse(@Sendable () -> Void)
     }
 
     /// Which test exec handler a child `.session` channel gets. `.fixedResponse` (the default)
