@@ -7,7 +7,7 @@ import NIOEmbedded
 import NIOSSH
 import Testing
 
-@testable import SSHKit
+@_spi(GitKitSSH) @testable import SSHKit
 
 /// Issue #300: `EventLoopFuture.get()` ignores task cancellation, so every wait `SSHClient` and
 /// `SSHExecChannel` make on a NIO future has to tear the connection down when cancelled — and the
@@ -85,6 +85,50 @@ struct SSHClientCancellationTests {
 
         try await client.close()
         #expect(await signalled(shutdowns))
+    }
+
+    /// MissionControl#1078: a session open held in authorization while the public `close()` runs
+    /// to completion. The failed open must not touch the event loop after `close()` has shut it
+    /// down — completing its exit-status promise there was dropped, then trapped as a leaking
+    /// promise. The observer holds the failing open until the group is gone, so the old ordering
+    /// fails every time rather than by timing.
+    @Test("a session open pending in authorization fails cleanly when close() shuts the loop down")
+    func concurrentCloseDuringHeldAuthorization() async throws {
+        let server = try await InProcessSSHServer.start(authentication: .stall)
+        defer { Task { try? await server.shutdown() } }
+        let shutdowns = DispatchSemaphore(value: 0)
+        let observer: @Sendable () -> Void = { shutdowns.signal() }
+        let client = try await SSHClient.$eventLoopGroupShutdownObserver.withValue(observer) {
+            try await Self.connect(to: server)
+        }
+        let closed = DispatchSemaphore(value: 0)
+        let holdUntilClosed: @Sendable () async -> Void = { _ = await signalled(closed) }
+
+        let task = Task {
+            try await SSHClient.$sessionOpenFailureObserver.withValue(holdUntilClosed) {
+                try await client.exec("git-upload-pack '/repo.git'")
+            }
+        }
+        #expect(await signalled(server.parkedAuthentication.parked))
+
+        try await client.close()
+        #expect(await signalled(shutdowns))
+        closed.signal()
+
+        await #expect(throws: (any Error).self) { try await task.value }
+        #expect(await signalled(server.connectionClosed))
+    }
+
+    @Test("opening a session after close() throws instead of scheduling on the stopped loop")
+    func sessionAfterClose() async throws {
+        let server = try await InProcessSSHServer.start(authentication: .acceptAnyPublicKey)
+        defer { Task { try? await server.shutdown() } }
+        let client = try await Self.connect(to: server)
+        try await client.close()
+
+        await #expect(throws: ChannelError.ioOnClosedChannel) { try await client.exec("true") }
+        await #expect(throws: ChannelError.ioOnClosedChannel) { try await client.shell() }
+        client.abort()
     }
 
     @Test("a pending exit status settles on cancellation and the output streams finish")
