@@ -38,7 +38,21 @@ public final class SSHExecChannel: @unchecked Sendable {
     public func write(_ bytes: [UInt8]) async throws {
         var buffer = self.channel.allocator.buffer(capacity: bytes.count)
         buffer.writeBytes(bytes)
-        try await self.channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(buffer))).get()
+        do {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await self.channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(buffer))).get()
+                try Task.checkCancellation()
+            } onCancel: {
+                // SSH flow control can leave a write pending indefinitely.
+                // Closing the child fails its buffered writes so cancellation
+                // can unwind a synchronous native transport waiting for us.
+                self.channel.close(promise: nil)
+            }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
     }
 
     /// Half-closes stdin (sends EOF), the way closing the write end of `ssh`'s stdin does.

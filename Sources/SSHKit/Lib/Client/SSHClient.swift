@@ -252,7 +252,10 @@ public final class SSHClient: @unchecked Sendable {
                 throw error
             }
         }
-        try await session.channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)).get()
+        try await self.sendSessionRequest(on: session.channel) {
+            session.channel.triggerUserOutboundEvent(
+                SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false))
+        }
         return session.makeExecChannel(hasPseudoTerminal: pseudoTerminalAllocated)
     }
 
@@ -274,8 +277,25 @@ public final class SSHClient: @unchecked Sendable {
                 throw error
             }
         }
-        try await session.channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: false)).get()
+        try await self.sendSessionRequest(on: session.channel) {
+            session.channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: false))
+        }
         return session.makeExecChannel(hasPseudoTerminal: pseudoTerminalAllocated)
+    }
+
+    private func sendSessionRequest(on channel: Channel, _ request: () -> EventLoopFuture<Void>) async throws {
+        do {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await request().get()
+                try Task.checkCancellation()
+            } onCancel: {
+                channel.close(promise: nil)
+            }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
     }
 
     /// The pieces common to opening any session channel, before the final request (`pty-req`,
@@ -330,16 +350,33 @@ public final class SSHClient: @unchecked Sendable {
             self.authDelegate.exhaustedPromise.futureResult.whenSuccess {
                 channelPromise.fail(SSHClientChannelError.authenticationExhausted)
             }
+            // A peer disconnect, or cancellation while authentication is
+            // pending, must also settle a session that NIOSSH has not opened.
+            self.channel.closeFuture.whenComplete { _ in
+                channelPromise.fail(SSHClientChannelError.connectionClosed)
+            }
             return channelPromise.futureResult
         }
 
         let childChannel: Channel
         do {
-            childChannel = try await channelFuture.get()
+            childChannel = try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                let child = try await channelFuture.get()
+                try Task.checkCancellation()
+                return child
+            } onCancel: {
+                // EventLoopFuture.get() does not react to Task cancellation.
+                // Closing the parent settles the pending open above; close a
+                // child that wins the race before the parent finishes too.
+                self.channel.close(promise: nil)
+                channelFuture.whenSuccess { $0.close(promise: nil) }
+            }
         } catch {
             // `handler` (and the `exitStatusPromise` it owns) never got installed on any
             // pipeline, so nothing else will ever fulfill it — fail it here instead of leaking.
             exitStatusPromise.fail(error)
+            if Task.isCancelled { throw CancellationError() }
             throw self.faithfulError(for: error)
         }
 

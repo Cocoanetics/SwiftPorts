@@ -23,6 +23,29 @@ private final class PromptCallCounter: @unchecked Sendable {
     }
 }
 
+/// Holds writes the way an exhausted SSH window does, until the channel closes.
+private final class HeldSSHWriteHandler: ChannelDuplexHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundIn = SSHChannelData
+    private let written: @Sendable () -> Void
+    private var pending: [EventLoopPromise<Void>] = []
+
+    init(written: @escaping @Sendable () -> Void) {
+        self.written = written
+    }
+
+    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+        if let promise { self.pending.append(promise) }
+        self.written()
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        for promise in self.pending { promise.fail(ChannelError.alreadyClosed) }
+        self.pending.removeAll()
+        context.fireChannelInactive()
+    }
+}
+
 @Suite("SSHClient (in-process NIOSSH server)")
 struct SSHClientTests {
     @Test func execRoundTrip() async throws {
@@ -507,6 +530,75 @@ struct SSHClientTests {
 
         try await listener.close().get()
         try await group.shutdownGracefully()
+    }
+
+    /// Host-key verification finishes before user authentication. Cancelling
+    /// the first exec while the peer withholds authentication must unwind the
+    /// pending session-open future, just as a disconnect does.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func interruptedSessionOpenSettlesPromises(cancel: Bool) async throws {
+        let requested = AsyncStream<Void>.makeStream()
+        let server = try await InProcessSSHServer.start(authentication: .holdResponse {
+            requested.continuation.yield(())
+        })
+        defer { requested.continuation.finish() }
+        defer { Task { try? await server.shutdown() } }
+
+        let identity = try await IdentityLoader.load(path: SSHKitFixtures.path("id_ed25519_test"))
+        var knownHosts = KnownHostsStore()
+        knownHosts.recordNewHost(
+            SSHKnownHostsName.make(host: "127.0.0.1", port: server.port),
+            publicKey: server.hostKey.publicKey, hashed: false)
+        let client = try await SSHClient.connect(
+            host: "127.0.0.1", port: server.port, username: "sshkit-tests",
+            identities: [identity], knownHosts: knownHosts, strictHostKeyChecking: .yes)
+        let exec = Task { try await client.exec("pending authentication") }
+        var requests = requested.stream.makeAsyncIterator()
+        _ = await requests.next()
+
+        if cancel {
+            exec.cancel()
+            await #expect(throws: CancellationError.self) { _ = try await exec.value }
+        } else {
+            try await client.close()
+            await #expect(throws: Error.self) { _ = try await exec.value }
+        }
+        try await client.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledBackpressuredWriteClosesChannel() async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        defer { Task { try? await group.shutdownGracefully() } }
+        let accepted = group.next().makePromise(of: Channel.self)
+        let written = AsyncStream<Void>.makeStream()
+        defer { written.continuation.finish() }
+        let listener = try await ServerBootstrap(group: group)
+            .childChannelInitializer { channel in
+                channel.pipeline.addHandler(HeldSSHWriteHandler {
+                    written.continuation.yield(())
+                }).map { accepted.succeed(channel) }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        defer { Task { try? await listener.close().get() } }
+        let peer = try await ClientBootstrap(group: group)
+            .connect(host: "127.0.0.1", port: listener.localAddress!.port!).get()
+        defer { Task { try? await peer.close().get() } }
+        let channel = try await accepted.futureResult.get()
+        let exit = channel.eventLoop.makePromise(of: Int32.self)
+        channel.closeFuture.whenComplete { _ in exit.fail(ChannelError.alreadyClosed) }
+        let stdout = AsyncStream<[UInt8]>.makeStream()
+        let stderr = AsyncStream<[UInt8]>.makeStream()
+        defer { stdout.continuation.finish(); stderr.continuation.finish() }
+        let exec = SSHExecChannel(
+            channel: channel, stdout: stdout.stream, stderr: stderr.stream, exitStatusPromise: exit)
+
+        let write = Task { try await exec.write([1, 2, 3]) }
+        var writes = written.stream.makeAsyncIterator()
+        _ = await writes.next()
+        write.cancel()
+        await #expect(throws: CancellationError.self) { try await write.value }
+        #expect(!channel.isActive)
     }
 }
 #endif
