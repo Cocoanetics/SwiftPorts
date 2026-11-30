@@ -71,7 +71,7 @@ struct BlockingBridgeTests {
     }
 
     @Test("cancellation racing task registration is never lost")
-    func registrationRace() throws {
+    func registrationRace() async throws {
         for _ in 0..<50 {
             let cancellation = BlockingBridgeCancellation()
             let start = DispatchSemaphore(value: 0)
@@ -93,8 +93,18 @@ struct BlockingBridgeTests {
             start.signal()
             let registration = cancellation.register(task)
             defer { cancellation.unregister(registration) }
-            #expect(cancelled.wait(timeout: .now() + 10) == .success)
-            #expect(done.wait(timeout: .now() + 10) == .success)
+            // Suspend the test while waiting: blocking a cooperative worker
+            // can prevent the registered task from starting on small pools.
+            try #require(await Self.signalled(cancelled))
+            try #require(await Self.signalled(done))
+        }
+    }
+
+    private static func signalled(_ semaphore: DispatchSemaphore) async -> Bool {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(returning: semaphore.wait(timeout: .now() + 10) == .success)
+            }
         }
     }
 
