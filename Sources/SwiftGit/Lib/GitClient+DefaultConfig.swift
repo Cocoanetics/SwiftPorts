@@ -227,7 +227,7 @@ extension GitClient {
         if filterContext != nil { return Self.configFilePath(.system) }
         let snapshot = Libgit2Sandboxing.shared.snapshot(for: Shell.current.sandbox)
         return try await Libgit2Turnstile.shared.run(sharing: snapshot) {
-            try Libgit2Sandboxing.shared.runIsolated(Shell.current.sandbox) { Self.configFilePath(.system) }
+            try Libgit2Sandboxing.shared.runIsolated(snapshot: snapshot) { Self.configFilePath(.system) }
         }
     }
 

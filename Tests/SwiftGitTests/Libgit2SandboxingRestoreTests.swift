@@ -89,25 +89,41 @@ struct Libgit2SandboxingRestoreTests {
         let root = try Self.temporaryDirectory("RestoreSystem")
         defer { try? FileManager.default.removeItem(at: root) }
         let before = Self.locked()
-        Libgit2Sandboxing.shared.hostSystemSearchPath = root.path
-        defer { Libgit2Sandboxing.shared.hostSystemSearchPath = nil }
         let sandboxed = Shell(environment: Environment(variables: ["HOME": root.path],
                                                        workingDirectory: root.path),
                               sandbox: Sandbox.rooted(at: root))
-        try await sandboxed.withCurrent {
-            try Libgit2Sandboxing.shared.runIsolated(Shell.current.sandbox) {
-                #expect(Self.searchPath(GIT_CONFIG_LEVEL_SYSTEM).isEmpty)
-            }
-        }
-        #expect(Self.locked() == before)
-        try await sandboxed.withCurrent {
-            try GitSandboxPolicy.$allowsHostSystemConfig.withValue(true) {
+        try await Libgit2Sandboxing.$hostSystemSearchPath.withValue(root.path) {
+            try await sandboxed.withCurrent {
                 try Libgit2Sandboxing.shared.runIsolated(Shell.current.sandbox) {
-                    #expect(Self.searchPath(GIT_CONFIG_LEVEL_SYSTEM) == root.path)
+                    #expect(Self.searchPath(GIT_CONFIG_LEVEL_SYSTEM).isEmpty)
+                }
+            }
+            #expect(Self.locked() == before)
+            try await sandboxed.withCurrent {
+                try GitSandboxPolicy.$allowsHostSystemConfig.withValue(true) {
+                    try Libgit2Sandboxing.shared.runIsolated(Shell.current.sandbox) {
+                        #expect(Self.searchPath(GIT_CONFIG_LEVEL_SYSTEM) == root.path)
+                    }
                 }
             }
         }
         #expect(Self.locked() == before)
+    }
+
+    @Test("native lease applies the admitted snapshot after the calling policy changes")
+    func capturedSnapshotIsApplied() async throws {
+        let home = try Self.temporaryDirectory("CapturedSnapshot")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await Self.shell(["HOME": home.path], in: home).withCurrent {
+            let snapshot = Libgit2Sandboxing.$hostSystemSearchPath.withValue("/captured-system") {
+                Libgit2Sandboxing.shared.snapshot(for: nil)
+            }
+            try Libgit2Sandboxing.$hostSystemSearchPath.withValue("/later-system") {
+                try Libgit2Sandboxing.shared.runIsolated(snapshot: snapshot) {
+                    #expect(Self.searchPath(GIT_CONFIG_LEVEL_SYSTEM) == "/captured-system")
+                }
+            }
+        }
     }
 
     @Test func throwingBodyRestores() async throws {

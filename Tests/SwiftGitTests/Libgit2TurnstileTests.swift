@@ -1,4 +1,5 @@
 import Foundation
+import ForgeKit
 import ShellKit
 import Testing
 @testable import SwiftGit
@@ -268,8 +269,13 @@ struct Libgit2TurnstileTests {
     @Test("matching native leases retain options until their final holder exits")
     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
     func matchingNativeLeases() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let entered = Latch()
         let release = Latch()
+        let foreignEntered = Latch()
+        let releaseForeign = Latch()
         let shell = Shell(environment: Environment(variables: ["HOME": "/shared-native-home"],
                                                     workingDirectory: "/"))
         let holder = Job {
@@ -285,14 +291,33 @@ struct Libgit2TurnstileTests {
                 }
             }
         }
-        defer { release.signal() }
+        defer { release.signal(); releaseForeign.signal() }
         entered.wait()
+        // Another fixture may configure a different system search path while
+        // this native operation is held. Its policy must stay in its own task.
+        let foreign = Job {
+            Libgit2Sandboxing.$hostSystemSearchPath.withValue("/another-fixture-system") {
+                foreignEntered.signal()
+                releaseForeign.wait()
+                return 0
+            }
+        }
+        foreignEntered.wait()
         let reader = Job {
             try await shell.withCurrent {
-                try await GitClient().isolatedGated {
+                let client = GitClient(workingDirectory: directory)
+                try await client.isolatedGated {
                     #expect(Libgit2Sandboxing.shared.globalHome == "/shared-native-home")
-                    return 1
                 }
+                // Local reads and commits must finish while another native
+                // operation retains the matching options for a slow transfer.
+                try await client.initRepository(initialBranch: "main")
+                #expect(try await client.currentBranch() == "main")
+                let commit = try await client.commitDetailed(
+                    message: "independent", author: GitSignature(name: "T", email: "t@e.com"),
+                    allowEmpty: true, sign: .noSign)
+                #expect(try await client.resolveOID("HEAD") == commit.sha)
+                return 1
             }
         }
         #expect(try reader.join().get() == 1)
@@ -300,6 +325,8 @@ struct Libgit2TurnstileTests {
         #expect(Libgit2Sandboxing.shared.globalHome == "/shared-native-home")
         release.signal()
         #expect(try holder.join().get() == 0)
+        releaseForeign.signal()
+        #expect(try foreign.join().get() == 0)
         Libgit2Sandboxing.shared.withOptionsLock {
             #expect(Libgit2Sandboxing.shared.globalHome == NSHomeDirectory())
             #expect(Libgit2Sandboxing.shared.environment == .none)

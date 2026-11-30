@@ -87,7 +87,7 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
     /// Where an opted-in sandbox looks for the system config; nil is
     /// libgit2's default. A seam for tests, which can't rely on the host's.
     /// It applies only inside a run: the SYSTEM path is put back on exit.
-    var hostSystemSearchPath: String?
+    @TaskLocal static var hostSystemSearchPath: String?
     private var lastApplied: AppliedSnapshot?
     /// What `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_SYSTEM` / `GIT_CONFIG_COUNT`
     /// ask of the active matching runs. Back to `.none` after the last one ends.
@@ -179,7 +179,15 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
                         environment: EnvironmentConfig = .none,
                         diagnostics: ConfigDiagnosticSink? = nil,
                         body: () throws -> T) throws -> T {
-        let snapshot = snapshot(for: sandbox, environment: environment)
+        try runIsolated(snapshot: snapshot(for: sandbox, environment: environment),
+                        diagnostics: diagnostics, body: body)
+    }
+
+    /// Apply exactly the snapshot admitted by the async turnstile, without
+    /// reevaluating any shell policy after the caller has waited for its turn.
+    func runIsolated<T>(snapshot: AppliedSnapshot,
+                        diagnostics: ConfigDiagnosticSink? = nil,
+                        body: () throws -> T) throws -> T {
         lock.lock()
         while exclusive || (holders > 0 && lastApplied != snapshot) { lock.wait() }
         if holders == 0 {
@@ -269,7 +277,7 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
             noSystem: (try? Self.boolean(env["GIT_CONFIG_NOSYSTEM"], named: "GIT_CONFIG_NOSYSTEM")) ?? false,
             sandboxed: sandbox != nil,
             allowsHostSystem: GitSandboxPolicy.allowsHostSystemConfig,
-            hostSystemSearchPath: hostSystemSearchPath,
+            hostSystemSearchPath: Self.hostSystemSearchPath,
             environment: plan)
     }
 
