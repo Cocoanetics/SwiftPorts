@@ -2,12 +2,20 @@ import Foundation
 import Testing
 import CGitKit
 @testable import SwiftGit
-import GitLFSKit
+@testable import GitLFSKit
 
 @Suite("GitScanner")
 struct GitScannerTests {
     private static let first = Pointer(oid: String(repeating: "a", count: 64), size: 12)
     private static let second = Pointer(oid: String(repeating: "b", count: 64), size: 34)
+
+    private final class TreeListings: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [String: Int] = [:]
+
+        func record(_ oid: String) { lock.withLock { counts[oid, default: 0] += 1 } }
+        var byOID: [String: Int] { lock.withLock { counts } }
+    }
 
     private func withRepo(_ body: (URL, GitClient) async throws -> Void) async throws {
         let host = IsolatedLFSHost()
@@ -337,6 +345,52 @@ struct GitScannerTests {
         }
     }
 
+    @Test("excluded commits and direct roots list each shared tree exactly once")
+    func excludedSharedTreesListedOnce() async throws {
+        try await withRepo { dir, client in
+            let depth = 4
+            let commits = 32
+            let path = Array(repeating: "nested", count: depth).joined(separator: "/") + "/old.dat"
+            try write(Self.first.encoded, path, in: dir)
+            var excluded = try await commit(client)
+            for index in 1..<commits {
+                if index.isMultiple(of: 2) {
+                    try write("revision \(index)\n", "README", in: dir)
+                    excluded = try await commit(client, "change root \(index)")
+                } else {
+                    excluded = try await client.commit(message: "unchanged \(index)", author: nil, allowEmpty: true)
+                }
+            }
+            let directTree = try await client.resolveOID(excluded + "^{tree}")
+            try write(Self.second.encoded, "new.dat", in: dir)
+            try await commit(client)
+            let newBlob = try await client.resolveOID("HEAD:new.dat")
+
+            let listings = TreeListings()
+            let scanner = GitScanner(client: client, listTree: { ref in
+                let oid = try await client.resolveOID(ref + "^{tree}")
+                listings.record(oid)
+                return try await client.lsTree(treeish: ref, recursive: false)
+            })
+            // A blob include isolates exclusion listings from include-side walks.
+            let pointers = try await scanner.scanRefs(include: [newBlob], exclude: [excluded, directTree])
+            #expect(pointers.map(\.pointer) == [Self.second])
+            let counts = listings.byOID
+            let total = counts.values.reduce(0, +)
+            let fullWalkListings = (commits + 1) * (depth + 1)
+            #expect(counts.count == 20) // 16 root trees and 4 shared nested trees.
+            #expect(counts.values.allSatisfy { $0 == 1 })
+            #expect(total == 20, "\(total) listings; full walks require \(fullWalkListings)")
+            #expect(total < commits * (depth + 1))
+            print("Excluded shared-tree fixture: \(total) listings; old full walks: \(fullWalkListings)")
+
+            let range = try await GitScanner(client: client).scanRefs(
+                include: ["HEAD"], exclude: [excluded, directTree])
+            #expect(range.map(\.name) == ["new.dat"])
+            #expect(range.map(\.pointer) == [Self.second])
+        }
+    }
+
     @Test("a filtered first path consumes the OID for the whole history walk")
     func filteredNamesConsumeOID() async throws {
         try await withRepo { dir, client in
@@ -421,6 +475,8 @@ struct GitScannerTests {
             #expect(tree.map(\.pointer) == [Self.second])
             let blob = try await scanner.scanRefs(include: ["refs/tags/blob"])
             #expect(blob.map(\.pointer) == [Self.first])
+            #expect(try await scanner.scanRefs(
+                include: ["refs/tags/blob"], exclude: ["refs/tags/blob"]).isEmpty)
 
             // A commit whose tree holds the same blob is excluded by the tree root.
             try write(Self.second.encoded, "nested.dat", in: dir)

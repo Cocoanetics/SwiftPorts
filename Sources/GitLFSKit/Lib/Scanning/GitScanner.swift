@@ -6,17 +6,28 @@ public struct GitScanner: Sendable {
     private let client: GitClient
     private let filter: FilepathFilter
     private let locks: LFSLockVerifier?
+    private let listTree: @Sendable (String) async throws -> [TreeEntry]
 
     public init(client: GitClient, filter: FilepathFilter = FilepathFilter()) {
         self.client = client
         self.filter = filter
         locks = nil
+        listTree = { try await client.lsTree(treeish: $0, recursive: false) }
     }
 
     init(client: GitClient, locks: LFSLockVerifier?) {
         self.client = client
         filter = FilepathFilter()
         self.locks = locks
+        listTree = { try await client.lsTree(treeish: $0, recursive: false) }
+    }
+
+    /// Allows tests to count actual tree listings through the real client.
+    init(client: GitClient, listTree: @escaping @Sendable (String) async throws -> [TreeEntry]) {
+        self.client = client
+        filter = FilepathFilter()
+        locks = nil
+        self.listTree = listTree
     }
 
     /// Depth-first Git tree order, retaining every path even for shared blobs.
@@ -170,21 +181,40 @@ public struct GitScanner: Sendable {
         }
     }
 
-    /// Every object reachable from excluded roots, trees and blobs included.
+    /// All blobs reachable from excluded commit, tree and blob roots.
     private func reachable(from roots: GitScanRoots) async throws -> Set<String> {
-        var seen = Set<String>()
+        var blobs = Set<String>()
+        var trees = Set<String>()
         for root in roots.roots {
             switch root {
-            case .tree(let oid): try await walkTree(oid) { oid, _ in seen.insert(oid) }
-            case .blob(let oid): seen.insert(oid)
+            case .tree(let oid): try await walkExcludedTree(oid, trees: &trees, blobs: &blobs)
+            case .blob(let oid): blobs.insert(oid)
             }
         }
         if !roots.commits.isEmpty {
             for commit in try await client.revList(starts: roots.commits) {
-                try await walkTree(commit) { oid, _ in seen.insert(oid) }
+                let tree = try await client.resolveOID(commit + "^{tree}")
+                try await walkExcludedTree(tree, trees: &trees, blobs: &blobs)
             }
         }
-        return seen
+        return blobs
+    }
+
+    /// Exclusion closure depends only on object identity, so every immutable
+    /// tree contributes all its descendant blobs on its first visit alone.
+    private func walkExcludedTree(
+        _ oid: String, trees: inout Set<String>, blobs: inout Set<String>
+    ) async throws {
+        try Task.checkCancellation()
+        guard trees.insert(oid).inserted else { return }
+        for entry in try await listTree(oid) {
+            try Task.checkCancellation()
+            switch entry.kind {
+            case .tree: try await walkExcludedTree(entry.sha, trees: &trees, blobs: &blobs)
+            case .blob: blobs.insert(entry.sha)
+            case .commit, .tag: break
+            }
+        }
     }
 
     /// `rev-list --objects` over commits: the trees of `include`'s history
@@ -204,7 +234,7 @@ public struct GitScanner: Sendable {
         _ ref: String, prefix: String = "",
         visit: (String, String) async throws -> Void
     ) async throws {
-        for entry in try await client.lsTree(treeish: ref, recursive: false) {
+        for entry in try await listTree(ref) {
             try Task.checkCancellation()
             let name = prefix + entry.path
             switch entry.kind {
