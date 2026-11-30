@@ -312,10 +312,12 @@ struct Libgit2TurnstileTests {
                 // Local reads and commits must finish while another native
                 // operation retains the matching options for a slow transfer.
                 try await client.initRepository(initialBranch: "main")
-                #expect(try await client.currentBranch() == "main")
+                try await client.configSet("user.name", "T")
+                try await client.configSet("user.email", "t@e.com")
                 let commit = try await client.commitDetailed(
                     message: "independent", author: GitSignature(name: "T", email: "t@e.com"),
                     allowEmpty: true, sign: .noSign)
+                #expect(try await client.currentBranch() == "main")
                 #expect(try await client.resolveOID("HEAD") == commit.sha)
                 return 1
             }
