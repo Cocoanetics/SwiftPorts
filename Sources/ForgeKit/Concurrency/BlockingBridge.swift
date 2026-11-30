@@ -44,7 +44,9 @@ package enum BlockingBridge {
         onDiscard: @Sendable (T) -> Void = { _ in },
         _ operation: @escaping @Sendable () async throws -> T
     ) throws -> T {
-        let cancellations = enclosingCancellations + (cancellation.map { [$0] } ?? [])
+        var seen = Set<ObjectIdentifier>()
+        let cancellations = (enclosingCancellations + BlockingBridgeCancellationScope.current
+            + (cancellation.map { [$0] } ?? [])).filter { seen.insert(ObjectIdentifier($0)).inserted }
         for cancellation in cancellations { try cancellation.checkCancellation() }
         let semaphore = DispatchSemaphore(value: 0)
         let box = ResultBox<T>()
