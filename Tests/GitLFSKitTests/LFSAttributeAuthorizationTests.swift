@@ -112,14 +112,14 @@ extension LFSFilterTests {
                 try FileManager.default.createDirectory(at: system, withIntermediateDirectories: true)
                 let file = system.appendingPathComponent("gitattributes")
                 try Data("*.bin filter=lfs\n".utf8).write(to: file)
-                Libgit2Sandboxing.shared.hostSystemSearchPath = system.path
-                defer { Libgit2Sandboxing.shared.hostSystemSearchPath = nil }
                 Shell.current.environment["GIT_CONFIG_NOSYSTEM"] = nil
-                try await GitSandboxPolicy.$allowsHostSystemConfig.withValue(true) {
-                    #expect(try await made.client.filterAttribute(for: ["x.bin"])["x.bin"] == "lfs")
-                    try await expectDenied(file, host: host, client: made.client)
-                    Shell.current.environment["GIT_ATTR_NOSYSTEM"] = "1"
-                    try await expectDenied(file, host: host, client: made.client)
+                try await Libgit2Sandboxing.$hostSystemSearchPath.withValue(system.path) {
+                    try await GitSandboxPolicy.$allowsHostSystemConfig.withValue(true) {
+                        #expect(try await made.client.filterAttribute(for: ["x.bin"])["x.bin"] == "lfs")
+                        try await expectDenied(file, host: host, client: made.client)
+                        Shell.current.environment["GIT_ATTR_NOSYSTEM"] = "1"
+                        try await expectDenied(file, host: host, client: made.client)
+                    }
                 }
             }
         }

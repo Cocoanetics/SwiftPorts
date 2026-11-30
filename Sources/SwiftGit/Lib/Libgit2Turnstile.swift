@@ -1,22 +1,19 @@
 import Foundation
+import ForgeKit
 
-/// One libgit2 section at a time, for async callers, without blocking a
-/// cooperative thread while they wait.
-///
-/// ``Libgit2Sandboxing`` serialises with an `NSLock`, held for the whole
-/// synchronous run. Waiting for that lock blocks the waiter's thread, and
-/// the waiters are Swift concurrency tasks: with enough git operations at
-/// once, every cooperative thread waits on the lock. That is a deadlock
-/// as soon as the run holding it needs the pool itself — as ``ShellSigner``
-/// does, when the shell's process launcher (swift-subprocess) starts an
-/// unstructured `Task` that the bridge's executor preference doesn't
-/// reach. Taking a turn here first suspends the waiters instead, so the
-/// lock is only ever taken uncontended and the pool stays free.
+/// Suspends callers whose libgit2 options differ from the active run's.
+/// Matching snapshots share a turn, so a native network operation does not
+/// hold up independent local reads. Matching callers may join the active run
+/// ahead of incompatible waiters; different snapshots keep arrival order
+/// when the active group drains. This favors ongoing native work over switching
+/// process options, which cannot happen until every active reader has left.
+/// A caller without a snapshot requests an exclusive turn.
 final class Libgit2Turnstile: @unchecked Sendable {
     static let shared = Libgit2Turnstile()
 
     private let lock = NSLock()
-    private var busy = false
+    private var holders = 0
+    private var snapshot: Libgit2Sandboxing.AppliedSnapshot?
     private var waiting: [Waiter] = []
 
     private enum WaiterState {
@@ -31,6 +28,11 @@ final class Libgit2Turnstile: @unchecked Sendable {
     /// State and queue membership are protected by this turnstile's lock.
     private final class Waiter: @unchecked Sendable {
         var state = WaiterState.registering
+        let snapshot: Libgit2Sandboxing.AppliedSnapshot?
+
+        init(snapshot: Libgit2Sandboxing.AppliedSnapshot?) {
+            self.snapshot = snapshot
+        }
     }
 
     /// Test latches run outside the lock. A grant latch runs before resuming
@@ -51,9 +53,10 @@ final class Libgit2Turnstile: @unchecked Sendable {
         self.latches = latches
     }
 
-    /// Run `body` once it's this caller's turn, in arrival order.
-    func run<T>(_ body: () throws -> T) async throws -> T {
-        let waiter = Waiter()
+    /// Run `body` once its snapshot can be used without changing another run's.
+    func run<T>(sharing snapshot: Libgit2Sandboxing.AppliedSnapshot? = nil,
+                _ body: () throws -> T) async throws -> T {
+        let waiter = Waiter(snapshot: snapshot)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (turn: CheckedContinuation<Void, any Error>) in
                 latches.beforeRegistration?()
@@ -63,7 +66,7 @@ final class Libgit2Turnstile: @unchecked Sendable {
             // won just after the grant. Only this caller may pass it on.
             defer { pass(waiter) }
             try begin(waiter)
-            return try body()
+            return try await BlockingBridge.runNative(body)
         } onCancel: {
             self.cancel(waiter)
         }
@@ -74,14 +77,15 @@ final class Libgit2Turnstile: @unchecked Sendable {
         if case .cancelled = waiter.state {
             lock.unlock()
             turn.resume(throwing: CancellationError())
-        } else if busy {
+        } else if holders > 0 && (snapshot != waiter.snapshot || snapshot == nil) {
             waiter.state = .queued(turn)
             waiting.append(waiter)
             lock.unlock()
             latches.queued?()
             Self.queuedLatch?()
         } else {
-            busy = true
+            snapshot = waiter.snapshot
+            holders += 1
             waiter.state = .granted
             lock.unlock()
             turn.resume()
@@ -113,22 +117,32 @@ final class Libgit2Turnstile: @unchecked Sendable {
         waiter.state = .running
     }
 
-    /// Hand the turn to the next caller, or free it.
+    /// Restore exclusive admission only after the last matching holder leaves.
     private func pass(_ waiter: Waiter) {
         lock.lock()
         waiter.state = .finished
-        guard !waiting.isEmpty else {
-            busy = false
+        holders -= 1
+        guard holders == 0 else {
             lock.unlock()
             return
         }
-        let next = waiting.removeFirst()
-        guard case .queued(let turn) = next.state else {
-            preconditionFailure("only live waiters may remain queued")
+        snapshot = nil
+        var granted: [CheckedContinuation<Void, any Error>] = []
+        while let next = waiting.first {
+            if holders > 0 && (snapshot == nil || snapshot != next.snapshot) { break }
+            waiting.removeFirst()
+            guard case .queued(let turn) = next.state else {
+                preconditionFailure("only live waiters may remain queued")
+            }
+            next.state = .granted
+            snapshot = next.snapshot
+            holders += 1
+            granted.append(turn)
         }
-        next.state = .granted
         lock.unlock()
-        latches.granted?()
-        turn.resume()
+        for turn in granted {
+            latches.granted?()
+            turn.resume()
+        }
     }
 }

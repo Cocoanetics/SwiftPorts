@@ -49,11 +49,11 @@ struct SandboxSystemConfigPolicyTests {
                       environment: [String: String] = [:]) async throws -> String? {
         let shell = shell(fixture, inRepository: inRepository, environment: environment)
         let directory = inRepository ? fixture.repo : fixture.root.appendingPathComponent("outside")
-        Libgit2Sandboxing.shared.hostSystemSearchPath = fixture.system.path
-        defer { Libgit2Sandboxing.shared.hostSystemSearchPath = nil }
-        return try await shell.withCurrent {
-            try await GitSandboxPolicy.$allowsHostSystemConfig.withValue(allow) {
-                try await GitClient(workingDirectory: directory).configGet(Self.key)
+        return try await Libgit2Sandboxing.$hostSystemSearchPath.withValue(fixture.system.path) {
+            try await shell.withCurrent {
+                try await GitSandboxPolicy.$allowsHostSystemConfig.withValue(allow) {
+                    try await GitClient(workingDirectory: directory).configGet(Self.key)
+                }
             }
         }
     }
@@ -109,16 +109,16 @@ struct SandboxSystemConfigPolicyTests {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let shell = shell(fixture)
-        Libgit2Sandboxing.shared.hostSystemSearchPath = fixture.system.path
-        defer { Libgit2Sandboxing.shared.hostSystemSearchPath = nil }
-        // As a concurrent unsandboxed run leaves libgit2's process-wide
-        // search path: on the fixture's system directory, inside the sandbox.
-        try Libgit2Sandboxing.shared.runIsolated(nil) {
-            #expect(effectiveSystemSearchPath() == fixture.system.path)
-        }
-        await #expect(throws: (any Error).self) {
-            try await shell.withCurrent {
-                _ = try await GitClient(workingDirectory: fixture.repo).configGet(Self.key, scope: .system)
+        try await Libgit2Sandboxing.$hostSystemSearchPath.withValue(fixture.system.path) {
+            // As a concurrent unsandboxed run leaves libgit2's process-wide
+            // search path: on the fixture's system directory, inside the sandbox.
+            try Libgit2Sandboxing.shared.runIsolated(nil) {
+                #expect(effectiveSystemSearchPath() == fixture.system.path)
+            }
+            await #expect(throws: (any Error).self) {
+                try await shell.withCurrent {
+                    _ = try await GitClient(workingDirectory: fixture.repo).configGet(Self.key, scope: .system)
+                }
             }
         }
     }
