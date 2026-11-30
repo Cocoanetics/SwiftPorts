@@ -6,6 +6,20 @@ import Testing
 @testable import ForgeKit
 
 struct BlockingBridgeNestingTests {
+    @Test("native bodies use a dedicated bridge thread and retain task cancellation")
+    func nativeExecution() async throws {
+        let thread = try await BlockingBridge.runNative { Thread.current.name }
+        #expect(thread == "BlockingBridge")
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await BlockingBridge.runNative {
+                try Task.checkCancellation()
+                return 1
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
     @Test("nested runBlocking returns", arguments: [2, 3])
     func nestedCallsReturn(depth: Int) throws {
         let result = try withThreadTimeout(seconds: 10) { try nested(depth: depth) }

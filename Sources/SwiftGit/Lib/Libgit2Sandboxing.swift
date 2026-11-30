@@ -11,18 +11,17 @@ import GitKit
 /// libgit2's options (search paths, homedir, SSL cert locations) are
 /// **process-global, not per-task**. Two tasks racing on the option
 /// setter would corrupt each other's view. ``runIsolated(_:environment:diagnostics:body:)``
-/// serialises the "set options + run body" sequence under one lock so each
-/// run sees a consistent snapshot, and puts back the GLOBAL / XDG / SYSTEM
-/// search paths and the homedir it found on entry before it releases the
-/// lock. Between runs libgit2 therefore sees the process's own (or the
-/// embedder's) options again, whichever run came last.
+/// shares matching option snapshots and serialises different ones. The lock
+/// covers applying options and restoring them after the final matching run;
+/// independent native operations can run together without changing options.
+/// Between groups libgit2 sees the process's own (or the embedder's) options.
 ///
 /// **What restoring doesn't cover.** A libgit2 or GitKit call made outside
 /// a run while one is in progress, on another thread, sees that run's
 /// options (and may read them while they are being rewritten). With
 /// SwiftGit or GitLFSKit linked, an embedder routes every libgit2 / GitKit
 /// call through an operation (`GitClient`, `GitLFSKit`'s operation entry)
-/// so it takes the same lock.
+/// so it takes the same isolation lease.
 ///
 /// **Mappings applied.** `HOME` and `XDG_CONFIG_HOME` are *always*
 /// applied, sandbox or not — the shell's value takes precedence when
@@ -70,25 +69,33 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
     static let shared = Libgit2Sandboxing()
 
     /// What the most recent application set.
-    private struct AppliedSnapshot: Equatable {
+    struct AppliedSnapshot: Equatable, Sendable {
         let home: String
         let xdg: String
+        let noHome: Bool
+        let noXDG: Bool
         let noSystem: Bool
         let sandboxed: Bool
         let allowsHostSystem: Bool
         let hostSystemSearchPath: String?
         let environment: EnvironmentConfig
     }
-    private let lock = NSLock()
+    private let lock = NSCondition()
+    private var holders = 0
+    private var exclusive = false
+    private var hostOptions: HostOptions?
     /// Where an opted-in sandbox looks for the system config; nil is
     /// libgit2's default. A seam for tests, which can't rely on the host's.
     /// It applies only inside a run: the SYSTEM path is put back on exit.
     var hostSystemSearchPath: String?
     private var lastApplied: AppliedSnapshot?
     /// What `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_SYSTEM` / `GIT_CONFIG_COUNT`
-    /// ask of the run in progress; read while ``runIsolated(_:environment:diagnostics:body:)``
-    /// holds the lock. Back to `.none` once the run ends.
-    private(set) var environment = EnvironmentConfig.none
+    /// ask of the active matching runs. Back to `.none` after the last one ends.
+    var environment: EnvironmentConfig {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastApplied?.environment ?? .none
+    }
 
     /// libgit2's options a run changes, as they stood before it.
     private struct HostOptions {
@@ -144,28 +151,27 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
     /// in: the shell's home as the run in progress applied it.
     /// Read inside ``runIsolated(_:environment:diagnostics:body:)``; outside one it is
     /// the process's home.
-    var globalHome: String { lastApplied?.home ?? NSHomeDirectory() }
+    var globalHome: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastApplied?.home ?? NSHomeDirectory()
+    }
 
-    /// Apply the shell's env→option mapping and run `body` while
-    /// the lock is held. When `body` returns or throws, libgit2's options
-    /// are put back as they were on entry, and then the lock is released. The
-    /// caller's body should perform the libgit2 repo open inside it
-    /// so the per-repo config is loaded against this sandbox's
-    /// settings.
+    /// Apply the shell's env→option mapping and run `body` with a lease on
+    /// those options. Matching runs share the lease. The final holder puts
+    /// libgit2's options back as they were before the group entered. Open
+    /// repositories inside `body` so their config uses this sandbox's settings.
     ///
     /// `environment` is what `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and
     /// `GIT_CONFIG_COUNT` ask for (see `GitClient.environmentConfig()`);
-    /// it stays readable as ``environment`` for as long as `body` runs, for
-    /// whoever opens a config in it.
+    /// it stays readable as ``environment`` for the whole matching group.
     ///
     /// Sync because libgit2's option SETs and the immediate repo
     /// open are sync C calls; awaiting an actor here would force
     /// every body closure to be `@Sendable`-compatible, which the
     /// `(OpaquePointer?) throws -> T` shapes used throughout SwiftGit
-    /// are not. The lock is held for the duration of `body`, so
-    /// concurrent SwiftGit operations on different sandboxes
-    /// serialise — which is the correct behavior given that
-    /// libgit2's option block is process-global.
+    /// are not. Async callers first take a matching ``Libgit2Turnstile`` turn,
+    /// suspending while incompatible process-global options are in use.
     ///
     /// The configs opened in `body` report their nonfatal diagnostics to
     /// `diagnostics` (``record(_:)``); without a sink they are dropped.
@@ -173,29 +179,50 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
                         environment: EnvironmentConfig = .none,
                         diagnostics: ConfigDiagnosticSink? = nil,
                         body: () throws -> T) throws -> T {
+        let snapshot = snapshot(for: sandbox, environment: environment)
         lock.lock()
-        defer { lock.unlock() }
-        let entry = try captureHostOptions()
-        // Declared after the unlock, so it runs first, under the lock.
-        defer {
-            restore(entry)
-            self.environment = .none
-            diagnosticSink = nil
-            lastApplied = nil
+        while exclusive || (holders > 0 && lastApplied != snapshot) { lock.wait() }
+        if holders == 0 {
+            do {
+                let entry = try captureHostOptions()
+                do { try apply(snapshot) }
+                catch {
+                    restore(entry)
+                    throw error
+                }
+                hostOptions = entry
+                lastApplied = snapshot
+            } catch {
+                lock.unlock()
+                throw error
+            }
         }
-        try apply(sandbox, environment: environment)
-        diagnosticSink = diagnostics
-        return try body()
+        holders += 1
+        lock.unlock()
+        defer { release() }
+        return try Self.$diagnosticSink.withValue(diagnostics, operation: body)
     }
 
-    /// Where the run in progress collects its configs' diagnostics.
-    private var diagnosticSink: ConfigDiagnosticSink?
+    private func release() {
+        lock.lock()
+        defer { lock.unlock() }
+        holders -= 1
+        if holders == 0 {
+            if let hostOptions { restore(hostOptions) }
+            hostOptions = nil
+            lastApplied = nil
+            lock.broadcast()
+        }
+    }
+
+    /// Each concurrent run retains its own diagnostics, including bridge tasks.
+    @TaskLocal static var diagnosticSink: ConfigDiagnosticSink?
 
     /// Keeps `diagnostics`, which a config opened in the run in progress
     /// reported, for the run to print.
     func record(_ diagnostics: [ConfigDiagnostic]) {
         guard !diagnostics.isEmpty else { return }
-        diagnosticSink?.record(diagnostics)
+        Self.diagnosticSink?.record(diagnostics)
     }
 
     /// Runs `body` holding the lock ``runIsolated(_:environment:diagnostics:body:)``
@@ -203,22 +230,27 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
     /// libgit2's options themselves.
     func withOptionsLock<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
-        defer { lock.unlock() }
+        while holders > 0 || exclusive { lock.wait() }
+        exclusive = true
+        lock.unlock()
+        defer {
+            lock.lock()
+            exclusive = false
+            lock.broadcast()
+            lock.unlock()
+        }
         return try body()
     }
 
-    /// Apply the env→option mapping. It is applied every time, never
-    /// skipped for being the same as last time: libgit2's options are
-    /// process-global, and anything else that sets one (an embedder, a
-    /// test) would otherwise leave this bridge believing its state still
-    /// stood.
+    /// The complete matching key, including distinctions such as an absent
+    /// HOME versus an empty one that libgit2's search options encode differently.
     ///
     /// `HOME` and `XDG_CONFIG_HOME` are always applied — the shell's value
     /// when present, a sandbox-derived (or the process's) fallback
     /// otherwise. This makes the env-isolation default-secure for
     /// `Sandbox.rooted(at:)`, whose default `environment()` doesn't
     /// include either key.
-    private func apply(_ sandbox: Sandbox?, environment plan: EnvironmentConfig) throws {
+    func snapshot(for sandbox: Sandbox?, environment plan: EnvironmentConfig = .none) -> AppliedSnapshot {
         // Environment shadow now lives on `Shell`, not `Sandbox`.
         // The TaskLocal `Shell.current` is what callers bind alongside
         // their Sandbox; read variables through it.
@@ -228,27 +260,31 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
         // fall back to sandbox-derived paths so libgit2's GLOBAL / XDG
         // config search lands inside the sandbox rather than at the
         // host user's `~/.gitconfig`.
-        let snapshot = AppliedSnapshot(
+        let noHome = homeIsUnset(for: sandbox)
+        return AppliedSnapshot(
             home: home(for: sandbox),
             xdg: xdgConfigHome(for: sandbox),
+            noHome: noHome,
+            noXDG: noHome && Self.nonEmpty(env["XDG_CONFIG_HOME"]) == nil,
             noSystem: (try? Self.boolean(env["GIT_CONFIG_NOSYSTEM"], named: "GIT_CONFIG_NOSYSTEM")) ?? false,
             sandboxed: sandbox != nil,
             allowsHostSystem: GitSandboxPolicy.allowsHostSystemConfig,
             hostSystemSearchPath: hostSystemSearchPath,
             environment: plan)
+    }
 
+    private func apply(_ snapshot: AppliedSnapshot) throws {
         // GLOBAL search + HOMEDIR — both pinned to the shell's view. With
         // GIT_CONFIG_GLOBAL, git reads that file and neither home file.
         // An empty HOME is the root; a missing one leaves no home file.
         let globalNamed = snapshot.environment.globalOverride
-        let noHome = homeIsUnset(for: sandbox)
         let home = snapshot.home.isEmpty ? "/" : snapshot.home
-        try setSearchPath(level: GIT_CONFIG_LEVEL_GLOBAL.rawValue, path: globalNamed || noHome ? "" : home)
+        try setSearchPath(level: GIT_CONFIG_LEVEL_GLOBAL.rawValue, path: globalNamed || snapshot.noHome ? "" : home)
         try setHomedir(path: home)
 
         // XDG search: libgit2's path for this level is the `git` directory
         // inside `$XDG_CONFIG_HOME`, which holds the `config` file.
-        let xdgOff = globalNamed || (noHome && Self.nonEmpty(env["XDG_CONFIG_HOME"]) == nil)
+        let xdgOff = globalNamed || snapshot.noXDG
         try setSearchPath(level: GIT_CONFIG_LEVEL_XDG.rawValue,
                           path: xdgOff ? "" : snapshot.xdg + "/git")
 
@@ -264,8 +300,6 @@ internal final class Libgit2Sandboxing: @unchecked Sendable {
             try resetSearchPath(level: GIT_CONFIG_LEVEL_SYSTEM.rawValue)
         }
 
-        environment = plan
-        lastApplied = snapshot
     }
 
     private func captureHostOptions() throws -> HostOptions {
