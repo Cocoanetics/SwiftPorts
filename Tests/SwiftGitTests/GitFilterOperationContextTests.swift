@@ -1,10 +1,31 @@
 import Foundation
+import ForgeKit
 import Testing
 import ShellKit
 @testable import SwiftGit
 
 @Suite("Filter operation context lifetime")
 struct GitFilterOperationContextTests {
+    @Test("cancellation wins after native unwinding on success and error", arguments: [false, true])
+    func cancellationAfterUnwinding(nativeError: Bool) throws {
+        let cancellation = BlockingBridgeCancellation()
+        let context = GitFilterOperationContext(
+            shell: Shell(), credentials: nil, environment: .none, gate: ConfigIncludeGate(enforcing: false),
+            cancellation: cancellation)
+        var unwound = false
+        #expect(throws: CancellationError.self) {
+            try context.run {
+                defer { unwound = true }
+                cancellation.cancel()
+                if nativeError { throw GitFilterOperationContext.Failure.unsupportedOperation }
+            }
+        }
+        #expect(unwound)
+        #expect(throws: GitFilterOperationContext.Failure.expired) {
+            try context.deferFailure(GitFilterOperationContext.Failure.noOperation)
+        }
+    }
+
     @Test("filter failures are immediate unless checkout explicitly opts in")
     func deferralDisabledByDefault() throws {
         let context = GitFilterOperationContext(

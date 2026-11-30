@@ -146,6 +146,21 @@ extension GitClient {
             guard borrowsIsolation else { throw GitFilterOperationContext.Failure.unsupportedOperation }
             return try await filterContext.isolated(body)
         }
+        let cancellation = cancellation ?? BlockingBridgeCancellation()
+        return try await withTaskCancellationHandler {
+            try cancellation.checkCancellation()
+            return try await isolatedGated(
+                deferFilterFailures: deferFilterFailures, retryIncludes: retryIncludes,
+                cancellation: cancellation, body: body)
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    private func isolatedGated<T>(
+        deferFilterFailures: Bool, retryIncludes: Bool,
+        cancellation: BlockingBridgeCancellation, body: () throws -> T
+    ) async throws -> T {
         let plan = try await environmentConfig()
         let gate = ConfigIncludeGate(enforcing: Shell.current.sandbox != nil)
         while true {
@@ -156,9 +171,10 @@ extension GitClient {
                 // Waiting for the run suspends rather than blocks (see
                 // `Libgit2Turnstile`).
                 let value = try await Libgit2Turnstile.shared.run {
-                    try Task.checkCancellation()
-                    return try Libgit2Sandboxing.shared.runIsolated(
-                        Shell.current.sandbox, environment: plan, diagnostics: diagnostics) {
+                    try cancellation.checkCancellation()
+                    return try BlockingBridgeCancellationScope.withValue(cancellation) {
+                        try Libgit2Sandboxing.shared.runIsolated(
+                            Shell.current.sandbox, environment: plan, diagnostics: diagnostics) {
                             let context = GitFilterOperationContext(
                                 shell: Shell.current, credentials: credentials, environment: plan, gate: gate,
                                 deferFilterFailures: deferFilterFailures, cancellation: cancellation)
@@ -171,12 +187,18 @@ extension GitClient {
                                 }
                             }
                         }
+                    }
                 }
+                try cancellation.checkCancellation()
                 diagnostics.print()
                 return value
             } catch {
                 let retry: Bool
                 do {
+                    // The native body and its configuration restoration have
+                    // unwound. Cancellation must not replay a host mutation,
+                    // even if libgit2 returned an include/transport error.
+                    try cancellation.checkCancellation()
                     retry = retryIncludes ? try await gate.authorizeRefused() : false
                 } catch let denial {
                     diagnostics.print()

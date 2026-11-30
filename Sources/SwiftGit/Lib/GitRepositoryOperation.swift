@@ -16,14 +16,12 @@ package struct GitRepositoryOperation {
         let cancellation = BlockingBridgeCancellation()
         return try await shell.withCurrent {
             try await $insideOperation.withValue(true) {
-                try await withTaskCancellationHandler {
-                    let client = GitClient(credentials: credentials)
-                    return try await client.isolatedGated(retryIncludes: false, cancellation: cancellation) {
-                        let context = try GitFilterOperationContext.capture()
-                        return try body(GitRepositoryOperation(context: context))
-                    }
-                } onCancel: {
-                    cancellation.cancel()
+                let client = GitClient(credentials: credentials)
+                // The shared gate owns task cancellation through native
+                // unwinding and restoration, just as for plain GitClient calls.
+                return try await client.isolatedGated(retryIncludes: false, cancellation: cancellation) {
+                    let context = try GitFilterOperationContext.capture()
+                    return try body(GitRepositoryOperation(context: context))
                 }
             }
         }
