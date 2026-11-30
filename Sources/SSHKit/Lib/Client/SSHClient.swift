@@ -257,7 +257,8 @@ public final class SSHClient: @unchecked Sendable {
             }
         }
         try await self.waitAbortingOnCancel(
-            session.channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)))
+            session.channel.triggerUserOutboundEvent(
+                SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)))
         return session.makeExecChannel(hasPseudoTerminal: pseudoTerminalAllocated)
     }
 
@@ -360,7 +361,8 @@ public final class SSHClient: @unchecked Sendable {
         self.authDelegate.exhaustedPromise.fail(SSHClientChannelError.authenticationCompleted)
 
         return PendingSessionChannel(
-            channel: childChannel, connection: self.channel, handler: handler, stdout: stdout, stderr: stderr, exitStatusPromise: exitStatusPromise)
+            channel: childChannel, connection: self.channel, handler: handler, stdout: stdout, stderr: stderr,
+            exitStatusPromise: exitStatusPromise)
     }
 
     /// Sends a `pty-req` and waits for the peer's `SSH_MSG_CHANNEL_SUCCESS`/`_FAILURE`, matching
