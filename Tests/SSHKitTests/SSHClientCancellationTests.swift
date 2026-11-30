@@ -127,6 +127,21 @@ struct SSHClientCancellationTests {
         try await client.close()
     }
 
+    @Test("a wait whose future succeeds as cancellation tears it down still throws")
+    func successAfterCancellation() async throws {
+        let loop = EmbeddedEventLoop()
+        let future = loop.makeSucceededFuture(42)
+        let tornDown = DispatchSemaphore(value: 0)
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await future.get(tearingDownOnCancel: { tornDown.signal() })
+        }
+
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await signalled(tornDown))
+    }
+
     @Test("a socket adopted after cancellation won is closed, and cancellation closes an adopted one",
           arguments: [false, true])
     func lateSocket(cancelFirst: Bool) throws {
