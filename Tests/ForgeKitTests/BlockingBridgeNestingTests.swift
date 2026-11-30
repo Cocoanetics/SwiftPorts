@@ -12,8 +12,8 @@ struct BlockingBridgeNestingTests {
         #expect(result == depth)
     }
 
-    @Test("cancelling the outer operation unwinds a blocked inner one")
-    func cancellationUnwindsNestedCalls() throws {
+    @Test("cancelling the outer operation unwinds a blocked inner one", arguments: [false, true])
+    func cancellationUnwindsNestedCalls(scoped: Bool) throws {
         let cancellation = BlockingBridgeCancellation()
         let innerStarted = DispatchSemaphore(value: 0)
         let innerEnded = DispatchSemaphore(value: 0)
@@ -23,12 +23,17 @@ struct BlockingBridgeNestingTests {
         }
         _ = try withThreadTimeout(seconds: 10) {
             #expect(throws: CancellationError.self) {
-                try BlockingBridge.runBlocking(cancellation: cancellation) { () async throws -> Int in
-                    defer { innerEnded.signal() }
-                    return try BlockingBridge.runBlocking {
-                        innerStarted.signal()
-                        try await Task.sleep(nanoseconds: 60_000_000_000)
-                        return 1
+                try BlockingBridgeCancellationScope.withValue(cancellation) {
+                    let explicit = scoped ? nil : cancellation
+                    return try BlockingBridge.runBlocking(cancellation: explicit) { () async throws -> Int in
+                        defer { innerEnded.signal() }
+                        return try BlockingBridge.runBlocking {
+                            var iterator = AsyncStream<Void> { _ in }.makeAsyncIterator()
+                            innerStarted.signal()
+                            _ = await iterator.next()
+                            try Task.checkCancellation()
+                            return 1
+                        }
                     }
                 }
             }
@@ -43,7 +48,7 @@ private func nested(depth: Int) throws -> Int {
 }
 
 /// Runs `operation` on a plain OS thread so a deadlocked bridge fails the test instead of hanging it.
-private func withThreadTimeout<T: Sendable>(
+func withThreadTimeout<T: Sendable>(
     seconds: Double, _ operation: @escaping @Sendable () throws -> T
 ) throws -> T {
     let done = DispatchSemaphore(value: 0)

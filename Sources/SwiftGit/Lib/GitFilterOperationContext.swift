@@ -58,9 +58,11 @@ package final class GitFilterOperationContext: @unchecked Sendable {
         // output cached against the original blob, even if another path threw.
         let paths = lock.withLock { failedPaths }
         let repair = Result { try gate.run { try GitFilterIndex.invalidate(paths) } }
+        // Native callbacks and index repair must unwind before cancellation
+        // replaces either a successful result or a native error.
+        try cancellation?.checkCancellation()
         let value = try result.get()
         try repair.get()
-        try cancellation?.checkCancellation()
         if let failure = lock.withLock({ deferredFailure }) { throw failure }
         return value
     }
@@ -261,6 +263,17 @@ package final class GitFilterOperationContext: @unchecked Sendable {
 
     /// Runs `body` on this thread in the outer operation's isolation.
     func isolated<T>(_ body: () throws -> T) async throws -> T {
+        let cancellation = cancellation ?? BlockingBridgeCancellation()
+        return try await withTaskCancellationHandler {
+            try await isolated(cancellation: cancellation, body)
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    private func isolated<T>(
+        cancellation: BlockingBridgeCancellation, _ body: () throws -> T
+    ) async throws -> T {
         try await Shell.$current.withValue(shell) {
             try checkActive()
             while true {
@@ -270,9 +283,15 @@ package final class GitFilterOperationContext: @unchecked Sendable {
                         // The outer isolation cannot change until this lease
                         // is revoked. It already installed this exact plan.
                         assert(Libgit2Sandboxing.shared.environment == environment)
-                        return try gate.run(body)
+                        try cancellation.checkCancellation()
+                        let result = Result {
+                            try BlockingBridgeCancellationScope.withValue(cancellation) { try gate.run(body) }
+                        }
+                        try cancellation.checkCancellation()
+                        return try result.get()
                     }
                 } catch {
+                    try cancellation.checkCancellation()
                     guard try await gate.authorizeRefused() else { throw error }
                 }
             }
