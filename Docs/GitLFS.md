@@ -224,7 +224,8 @@ libgit2's search paths and homedir are process-global: the operation applies
 its shell's `HOME` / `XDG_CONFIG_HOME` / `GIT_CONFIG_*` for the body and puts
 the previous values back when the last matching lease ends (#288). Operations
 with identical home, search paths, sandbox policy and environment config run
-concurrently; different snapshots suspend until the active group drains.
+concurrently. Once an incompatible operation queues, new arrivals queue behind
+it so the active group drains; adjacent matching waiters run together at handoff.
 A GitKit call made outside an
 operation can see another thread's operation in progress, so with GitLFSKit
 linked every GitKit call goes through one. git-lfs has no "no transfers, no
