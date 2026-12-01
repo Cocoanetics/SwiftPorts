@@ -22,12 +22,14 @@ struct GitKitSSHCancellationTests {
     @Test("cancelling a stalled push unwinds it, closes the session and releases the libgit2 turn",
           arguments: PushStall.allCases, Boundary.allCases)
     func stalledPush(stall: PushStall, boundary: Boundary) async throws {
-        let fixture = try await PushFixture.make(remote: "ssh://git@stalled.invalid/repo.git")
-        defer { fixture.remove() }
+        // Take the turn before any git work: building the fixture runs native operations on
+        // bridge threads, which the thread-reuse test must not share.
         let connector = ControlledSSHConnector(stall: stall)
         let registration = try await SSHTransportRegistration.register(
             GitKitSSHTransportProvider(connect: connector.connect))
         defer { registration.unregister() }
+        let fixture = try await PushFixture.make(remote: "ssh://git@stalled.invalid/repo.git")
+        defer { fixture.remove() }
         let watchdog = FixtureWatchdog(seconds: 10, rescue: connector.releaseAll)
 
         let push = Task { try await fixture.push(through: boundary) }
@@ -68,11 +70,12 @@ struct GitKitSSHCancellationTests {
     func stalledHandshake(boundary: Boundary) async throws {
         let peer = try await SilentSSHPeer.start()
         defer { Task { try? await peer.shutdown() } }
-        let fixture = try await PushFixture.make(remote: "ssh://git@127.0.0.1:\(peer.port)/repo.git")
-        defer { fixture.remove() }
+        let root = PushFixture.newRoot()
         let registration = try await SSHTransportRegistration.register(
-            GitKitSSHTransportProvider(sshConfigPath: try fixture.writeSSHConfig()))
+            GitKitSSHTransportProvider(sshConfigPath: try PushFixture.writeSSHConfig(in: root)))
         defer { registration.unregister() }
+        let fixture = try await PushFixture.make(remote: "ssh://git@127.0.0.1:\(peer.port)/repo.git", root: root)
+        defer { fixture.remove() }
         let watchdog = FixtureWatchdog(seconds: 15, rescue: peer.dropConnections)
 
         let push = Task { try await fixture.push(through: boundary) }
@@ -101,9 +104,11 @@ private struct PushFixture: Sendable {
     let repository: URL
     let shell: Shell
 
-    static func make(remote: String) async throws -> PushFixture {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("GitKitSSHCancellation-\(UUID().uuidString)")
+    static func newRoot() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("GitKitSSHCancellation-\(UUID().uuidString)")
+    }
+
+    static func make(remote: String, root: URL = newRoot()) async throws -> PushFixture {
         let repository = root.appendingPathComponent("work")
         try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
         let shell = Shell(environment: Environment(
@@ -166,7 +171,8 @@ private struct PushFixture: Sendable {
     }
 
     /// An `ssh_config` that keeps the user's own keys, known hosts and config out of the test.
-    func writeSSHConfig() throws -> String {
+    static func writeSSHConfig(in root: URL) throws -> String {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let path = root.appendingPathComponent("ssh_config").path
         try """
             Host *
