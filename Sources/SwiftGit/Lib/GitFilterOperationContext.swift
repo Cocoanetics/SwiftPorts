@@ -17,6 +17,7 @@ package final class GitFilterOperationContext: @unchecked Sendable {
     private let gate: ConfigIncludeGate
     private let deferFilterFailures: Bool
     private let cancellation: BlockingBridgeCancellation?
+    private let diagnostics: ConfigDiagnosticSink?
 
     enum Failure: Error, Equatable {
         case expired
@@ -32,6 +33,7 @@ package final class GitFilterOperationContext: @unchecked Sendable {
         self.gate = gate
         self.deferFilterFailures = deferFilterFailures
         self.cancellation = cancellation
+        self.diagnostics = Libgit2Sandboxing.diagnosticSink
     }
 
     /// Capture on the libgit2 callback thread, before starting async work.
@@ -210,7 +212,7 @@ package final class GitFilterOperationContext: @unchecked Sendable {
             levels: levels,
             commandLine: entries.isEmpty ? nil : GitClient.commandLineConfiguration(entries),
             includePolicy: includePolicy,
-            onDiagnostic: { Libgit2Sandboxing.shared.record($0) }
+            onDiagnostic: { [diagnostics] in diagnostics?.record($0) }
         )
     }
 
@@ -285,7 +287,9 @@ package final class GitFilterOperationContext: @unchecked Sendable {
                         assert(Libgit2Sandboxing.shared.environment == environment)
                         try cancellation.checkCancellation()
                         let result = Result {
-                            try BlockingBridgeCancellationScope.withValue(cancellation) { try gate.run(body) }
+                            try Libgit2Sandboxing.$diagnosticSink.withValue(diagnostics) {
+                                try BlockingBridgeCancellationScope.withValue(cancellation) { try gate.run(body) }
+                            }
                         }
                         try cancellation.checkCancellation()
                         return try result.get()

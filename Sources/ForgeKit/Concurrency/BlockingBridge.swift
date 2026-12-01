@@ -39,6 +39,49 @@ package enum BlockingBridge {
     /// The cancellations of the calls enclosing the current bridge task.
     @TaskLocal private static var enclosingCancellations: [BlockingBridgeCancellation] = []
 
+    /// Drive synchronous native work away from the cooperative pool. Matching
+    /// git operations may run concurrently, and every one can block in a
+    /// callback; their callers must leave workers available for async work.
+    package static func runNative<T>(_ body: () throws -> T) async throws -> T {
+        let thread = blockingBridgeThreads.checkOut()
+        defer { blockingBridgeThreads.checkIn(thread) }
+        if #available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *) {
+            return try await withTaskExecutorPreference(thread) {
+                try Task.checkCancellation()
+                return try body()
+            }
+        }
+        let actor = BlockingBridgeExecutor(thread: thread)
+        return try await withoutActuallyEscaping(body) { operation in
+            let call = NativeCall(operation)
+            await runNative(on: actor, call)
+            return try call.result!.get()
+        }
+    }
+
+    private static func runNative<T>(
+        on actor: isolated (any Actor), _ call: NativeCall<T>
+    ) async {
+        call.result = Result {
+            try Task.checkCancellation()
+            return try call.body!()
+        }
+        // Release the escaped reference before its lifetime check runs.
+        call.body = nil
+    }
+
+    /// The caller is suspended while its body runs on the legacy actor. The
+    /// closure cannot outlive `withoutActuallyEscaping`, and the result is read
+    /// only after that actor finishes; neither is accessed concurrently.
+    private final class NativeCall<T>: @unchecked Sendable {
+        var body: (() throws -> T)?
+        var result: Result<T, Error>?
+
+        init(_ body: @escaping () throws -> T) {
+            self.body = body
+        }
+    }
+
     package static func runBlocking<T: Sendable>(
         cancellation: BlockingBridgeCancellation? = nil,
         onDiscard: @Sendable (T) -> Void = { _ in },

@@ -170,11 +170,12 @@ extension GitClient {
             do {
                 // Waiting for the run suspends rather than blocks (see
                 // `Libgit2Turnstile`).
-                let value = try await Libgit2Turnstile.shared.run {
+                let snapshot = Libgit2Sandboxing.shared.snapshot(for: Shell.current.sandbox, environment: plan)
+                let value = try await Libgit2Turnstile.shared.run(sharing: snapshot) {
                     try cancellation.checkCancellation()
                     return try BlockingBridgeCancellationScope.withValue(cancellation) {
                         try Libgit2Sandboxing.shared.runIsolated(
-                            Shell.current.sandbox, environment: plan, diagnostics: diagnostics) {
+                            snapshot: snapshot, diagnostics: diagnostics) {
                             let context = GitFilterOperationContext(
                                 shell: Shell.current, credentials: credentials, environment: plan, gate: gate,
                                 deferFilterFailures: deferFilterFailures, cancellation: cancellation)
@@ -224,8 +225,9 @@ public func withAuthorizedConfigIncludes<T>(_ body: () throws -> T) async throws
             // `~/filters.cfg` expands through libgit2's process-global homedir.
             // Use the calling shell's home and the same isolation lock as
             // `isolatedGated`, so a previous shell cannot choose this include.
-            return try await Libgit2Turnstile.shared.run {
-                try Libgit2Sandboxing.shared.runIsolated(Shell.current.sandbox) {
+            let snapshot = Libgit2Sandboxing.shared.snapshot(for: Shell.current.sandbox)
+            return try await Libgit2Turnstile.shared.run(sharing: snapshot) {
+                try Libgit2Sandboxing.shared.runIsolated(snapshot: snapshot) {
                     try gate.run(body)
                 }
             }

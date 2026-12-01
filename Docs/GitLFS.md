@@ -215,14 +215,18 @@ try await GitLFSKit.withOperation(credentials: credentials, shell: shell) { oper
 }
 ```
 
-`GitLFSKit.withOperation` takes one `Libgit2Turnstile` / `Libgit2Sandboxing`
-isolation turn asynchronously, installs the revocable filter context on the
+`GitLFSKit.withOperation` takes a `Libgit2Turnstile` / `Libgit2Sandboxing`
+isolation lease asynchronously, installs the revocable filter context on the
 calling thread, and invokes the synchronous body once without blocking the whole
 async scope on `BlockingBridge`. No repository needs to exist at entry.
 
 libgit2's search paths and homedir are process-global: the operation applies
 its shell's `HOME` / `XDG_CONFIG_HOME` / `GIT_CONFIG_*` for the body and puts
-the previous values back when it ends (#288). A GitKit call made outside an
+the previous values back when the last matching lease ends (#288). Operations
+with identical home, search paths, sandbox policy and environment config run
+concurrently. Once an incompatible operation queues, new arrivals queue behind
+it so the active group drains; adjacent matching waiters run together at handoff.
+A GitKit call made outside an
 operation can see another thread's operation in progress, so with GitLFSKit
 linked every GitKit call goes through one. git-lfs has no "no transfers, no
 credentials" setting and neither does GitLFSKit: an embedder that wants one

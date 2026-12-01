@@ -225,8 +225,9 @@ extension GitClient {
     /// isolation already holds this shell's.
     private func isolatedSystemConfigPath() async throws -> String {
         if filterContext != nil { return Self.configFilePath(.system) }
-        return try await Libgit2Turnstile.shared.run {
-            try Libgit2Sandboxing.shared.runIsolated(Shell.current.sandbox) { Self.configFilePath(.system) }
+        let snapshot = Libgit2Sandboxing.shared.snapshot(for: Shell.current.sandbox)
+        return try await Libgit2Turnstile.shared.run(sharing: snapshot) {
+            try Libgit2Sandboxing.shared.runIsolated(snapshot: snapshot) { Self.configFilePath(.system) }
         }
     }
 

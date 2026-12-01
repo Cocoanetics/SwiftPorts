@@ -1,4 +1,5 @@
 import Foundation
+import ShellKit
 import Testing
 @testable import SwiftGit
 
@@ -203,6 +204,260 @@ struct Libgit2TurnstileTests {
         }
         #expect(try successor.join().get() == 1)
         #expect(handoffs.withValue { $0 } == 1)
+    }
+
+}
+
+extension Libgit2TurnstileTests {
+    @Test("new matching arrivals cannot bypass queued snapshots or exclusive callers", arguments: [false, true])
+    @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
+    func queuedCallersKeepPriority(exclusive: Bool) throws {
+        let observed = Latch()
+        let enteredInitial = Latch()
+        let releaseInitial = Latch()
+        let enteredHolder = Latch()
+        let releaseHolder = Latch()
+        let enteredIncompatible = Latch()
+        let releaseIncompatible = Latch()
+        let bodies = Box<[Int]>([])
+        let turnstile = Libgit2Turnstile(latches: .init(queued: { observed.signal() }))
+        let key = Libgit2Sandboxing.shared.snapshot(for: nil)
+        let other = Libgit2Sandboxing.AppliedSnapshot(
+            home: key.home, xdg: key.xdg, noHome: key.noHome, noXDG: key.noXDG,
+            noSystem: !key.noSystem, sandboxed: key.sandboxed,
+            allowsHostSystem: key.allowsHostSystem, hostSystemSearchPath: key.hostSystemSearchPath,
+            environment: key.environment)
+        let initial = Job {
+            try await turnstile.run { enteredInitial.signal(); releaseInitial.wait(); return 0 }
+        }
+        defer { releaseInitial.signal(); releaseHolder.signal(); releaseIncompatible.signal() }
+        enteredInitial.wait()
+        let holder = Job {
+            try await turnstile.run(sharing: key) { enteredHolder.signal(); releaseHolder.wait(); return 1 }
+        }
+        observed.wait()
+        let incompatible = Job {
+            try await turnstile.run(sharing: exclusive ? nil : other) {
+                bodies.withValue { $0.append(2) }
+                enteredIncompatible.signal()
+                releaseIncompatible.wait()
+                return 2
+            }
+        }
+        observed.wait()
+        let earlier = Job {
+            try await turnstile.run(sharing: key) { bodies.withValue { $0.append(3) }; return 3 }
+        }
+        observed.wait()
+        releaseInitial.signal()
+        enteredHolder.wait()
+        let newcomer = Job {
+            try await turnstile.run(sharing: key) {
+                bodies.withValue { $0.append(4) }
+                // Observe a regressed immediate admission too, so failure
+                // does not depend on a timeout waiting for the queue latch.
+                observed.signal()
+                return 4
+            }
+        }
+        observed.wait()
+        #expect(bodies.withValue { $0.isEmpty })
+        releaseHolder.signal()
+        enteredIncompatible.wait()
+        #expect(bodies.withValue { $0 } == [2])
+        releaseIncompatible.signal()
+        #expect(try initial.join().get() == 0)
+        #expect(try holder.join().get() == 1)
+        #expect(try incompatible.join().get() == 2)
+        #expect(try earlier.join().get() == 3)
+        #expect(try newcomer.join().get() == 4)
+        // Matching waiters are granted together; their bodies may start in
+        // either order, but both must follow the incompatible operation.
+        #expect(bodies.withValue { $0.first } == 2)
+        #expect(bodies.withValue { Set($0.dropFirst()) } == [3, 4])
+    }
+
+    @Test("cancelling the final queued caller reopens matching admission")
+    @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
+    func cancelledQueueReopensSharing() throws {
+        let queued = Latch()
+        let entered = Latch()
+        let release = Latch()
+        let key = Libgit2Sandboxing.shared.snapshot(for: nil)
+        let turnstile = Libgit2Turnstile(latches: .init(queued: { queued.signal() }))
+        let holder = Job {
+            try await turnstile.run(sharing: key) { entered.signal(); release.wait(); return 0 }
+        }
+        defer { release.signal() }
+        entered.wait()
+        let incompatible = Job { try await turnstile.run { 1 } }
+        queued.wait()
+        incompatible.cancel()
+        #expect(throws: CancellationError.self) { try incompatible.join().get() }
+        let compatible = Job { try await turnstile.run(sharing: key) { 2 } }
+        #expect(try compatible.join().get() == 2)
+        release.signal()
+        #expect(try holder.join().get() == 0)
+    }
+
+    @Test("queued matching snapshots are granted together after an exclusive holder")
+    @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
+    func matchingSnapshotBatch() throws {
+        let queued = Latch()
+        let entered = Latch()
+        let release = Latch()
+        let readersEntered = Latch()
+        let releaseReaders = Latch()
+        let key = Libgit2Sandboxing.shared.snapshot(for: nil)
+        let turnstile = Libgit2Turnstile(latches: .init(queued: { queued.signal() }))
+        let holder = Job { try await turnstile.run { entered.signal(); release.wait(); return 0 } }
+        defer { release.signal(); releaseReaders.signal(); releaseReaders.signal() }
+        entered.wait()
+        let first = Job {
+            try await turnstile.run(sharing: key) { readersEntered.signal(); releaseReaders.wait(); return 1 }
+        }
+        queued.wait()
+        let second = Job {
+            try await turnstile.run(sharing: key) { readersEntered.signal(); releaseReaders.wait(); return 2 }
+        }
+        queued.wait()
+        release.signal()
+        readersEntered.wait()
+        readersEntered.wait()
+        releaseReaders.signal()
+        releaseReaders.signal()
+        #expect(try holder.join().get() == 0)
+        #expect(try first.join().get() == 1)
+        #expect(try second.join().get() == 2)
+    }
+
+    @Test("matching native leases retain options until their final holder exits")
+    @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
+    func matchingNativeLeases() throws {
+        Libgit2.ensureInitialized()
+        // Keep unrelated parallel fixtures out of this controlled contention
+        // scenario: a fair global queue may legitimately put them first.
+        try Libgit2Sandboxing.shared.withOptionsLock { try checkMatchingNativeLeases() }
+    }
+
+    @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
+    private func checkMatchingNativeLeases() throws {
+        let isolation = Libgit2Sandboxing()
+        let turnstile = Libgit2Turnstile()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let entered = Latch()
+        let release = Latch()
+        let foreignEntered = Latch()
+        let releaseForeign = Latch()
+        let shell = Shell(environment: Environment(variables: ["HOME": "/shared-native-home"],
+                                                    workingDirectory: "/"))
+        let holder = Job {
+            try await shell.withCurrent {
+                let snapshot = isolation.snapshot(for: nil)
+                return try await turnstile.run(sharing: snapshot) {
+                    let diagnostics = ConfigDiagnosticSink()
+                    return try isolation.runIsolated(snapshot: snapshot, diagnostics: diagnostics) {
+                        entered.signal()
+                        release.wait()
+                        #expect(isolation.globalHome == "/shared-native-home")
+                        #expect(Libgit2Sandboxing.diagnosticSink === diagnostics)
+                        return 0
+                    }
+                }
+            }
+        }
+        defer { release.signal(); releaseForeign.signal() }
+        entered.wait()
+        // Another fixture may configure a different system search path while
+        // this native operation is held. Its policy must stay in its own task.
+        let foreign = Job {
+            Libgit2Sandboxing.$hostSystemSearchPath.withValue("/another-fixture-system") {
+                foreignEntered.signal()
+                releaseForeign.wait()
+                return 0
+            }
+        }
+        foreignEntered.wait()
+        let reader = Job {
+            try await shell.withCurrent {
+                let snapshot = isolation.snapshot(for: nil)
+                return try await turnstile.run(sharing: snapshot) {
+                    try isolation.runIsolated(snapshot: snapshot) {
+                        #expect(isolation.globalHome == "/shared-native-home")
+                        // Local reads and commits must finish while another
+                        // native operation retains matching options.
+                        let repo = try Repository.initialize(at: directory, initialBranch: "main")
+                        try repo.configSet("user.name", "T")
+                        try repo.configSet("user.email", "t@e.com")
+                        let commit = try repo.commitDetailed(
+                            message: "independent", author: Signature(name: "T", email: "t@e.com"),
+                            allowEmpty: true, env: [:], sign: .noSign)
+                        #expect(try repo.currentBranch() == "main")
+                        #expect(try repo.resolveOID("HEAD") == commit.sha)
+                        return 1
+                    }
+                }
+            }
+        }
+        #expect(try reader.join().get() == 1)
+        // Ending a short read cannot restore options still leased by the push.
+        #expect(isolation.globalHome == "/shared-native-home")
+        release.signal()
+        #expect(try holder.join().get() == 0)
+        releaseForeign.signal()
+        #expect(try foreign.join().get() == 0)
+        isolation.withOptionsLock {
+            #expect(isolation.globalHome == NSHomeDirectory())
+            #expect(isolation.environment == .none)
+        }
+    }
+
+    @Test("incompatible snapshots wait until every compatible holder exits")
+    @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
+    func incompatibleSnapshotWaitsForFinalHolder() throws {
+        let queued = Latch()
+        let entered = Latch()
+        let releaseFirst = Latch()
+        let releaseSecond = Latch()
+        let enteredExclusive = Box(false)
+        let key = Libgit2Sandboxing.shared.snapshot(for: nil)
+        let turnstile = Libgit2Turnstile(latches: .init(queued: { queued.signal() }))
+        let first = Job {
+            try await turnstile.run(sharing: key) { entered.signal(); releaseFirst.wait(); return 0 }
+        }
+        defer { releaseFirst.signal(); releaseSecond.signal() }
+        entered.wait()
+        let second = Job {
+            try await turnstile.run(sharing: key) { entered.signal(); releaseSecond.wait(); return 1 }
+        }
+        entered.wait()
+        let exclusive = Job {
+            try await turnstile.run { enteredExclusive.withValue { $0 = true }; return 2 }
+        }
+        queued.wait()
+        releaseFirst.signal()
+        #expect(try first.join().get() == 0)
+        #expect(!enteredExclusive.withValue { $0 })
+        releaseSecond.signal()
+        #expect(try second.join().get() == 1)
+        #expect(try exclusive.join().get() == 2)
+    }
+
+    @Test("snapshot matching distinguishes missing home and explicit XDG configuration")
+    func homeSnapshotDistinctions() async throws {
+        let absent = await Shell(environment: Environment(variables: [:])).withCurrent {
+            Libgit2Sandboxing.shared.snapshot(for: nil)
+        }
+        let empty = await Shell(environment: Environment(variables: ["HOME": ""])).withCurrent {
+            Libgit2Sandboxing.shared.snapshot(for: nil)
+        }
+        let xdg = await Shell(environment: Environment(variables: ["XDG_CONFIG_HOME": "/.config"])).withCurrent {
+            Libgit2Sandboxing.shared.snapshot(for: nil)
+        }
+        #expect(absent != empty)
+        #expect(absent != xdg)
     }
 
     private enum Failure: Error { case body }
