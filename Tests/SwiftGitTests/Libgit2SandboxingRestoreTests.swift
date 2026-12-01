@@ -17,6 +17,15 @@ struct Libgit2SandboxingRestoreTests {
 
     private struct Failure: Error {}
 
+    private final class Box<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Value?
+        var value: Value? {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+
     private static func searchPath(_ level: git_config_level_t) -> String {
         var buffer = [CChar](repeating: 0, count: 65_536)
         #expect(swiftports_libgit2_get_search_path(Int32(level.rawValue), &buffer, buffer.count) == 0)
@@ -36,8 +45,14 @@ struct Libgit2SandboxingRestoreTests {
     }
 
     private static func locked() -> Options {
+        afterRuns { current() }
+    }
+
+    /// Reads `body` once no run holds libgit2's options: another suite's run
+    /// may take a lease the moment this test's own has ended (#307).
+    private static func afterRuns<T>(_ body: () -> T) -> T {
         Libgit2.ensureInitialized()
-        return Libgit2Sandboxing.shared.withOptionsLock { current() }
+        return Libgit2Sandboxing.shared.withOptionsLock(body)
     }
 
     private static func temporaryDirectory(_ name: String) throws -> URL {
@@ -64,7 +79,7 @@ struct Libgit2SandboxingRestoreTests {
             }
         }
         #expect(Self.locked() == before)
-        #expect(Libgit2Sandboxing.shared.globalHome == NSHomeDirectory())
+        #expect(Self.afterRuns { Libgit2Sandboxing.shared.globalHome } == NSHomeDirectory())
     }
 
     @Test func globalOverrideRunRestoresOptions() async throws {
@@ -82,7 +97,37 @@ struct Libgit2SandboxingRestoreTests {
                 }
             }
         #expect(Self.locked() == before)
-        #expect(Libgit2Sandboxing.shared.environment == .none)
+        #expect(Self.afterRuns { Libgit2Sandboxing.shared.environment } == .none)
+    }
+
+    /// The interleaving #307 reports: a run with another `GIT_CONFIG_*`
+    /// snapshot is admitted right after this test's own lease ended. The
+    /// restoration check waits for it rather than reading its environment.
+    @Test func restorationCheckWaitsForLaterSnapshot() throws {
+        var named = EnvironmentConfig()
+        named.globalOverride = true
+        let snapshot = Libgit2Sandboxing.shared.snapshot(for: nil, environment: named)
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let checked = DispatchSemaphore(value: 0)
+        let intruder = Thread {
+            _ = try? Libgit2Sandboxing.shared.runIsolated(snapshot: snapshot) {
+                entered.signal()
+                release.wait()
+            }
+        }
+        intruder.start()
+        #expect(entered.wait(timeout: .now() + 30) == .success)
+        let observed = Box<EnvironmentConfig>()
+        let checker = Thread {
+            observed.value = Self.afterRuns { Libgit2Sandboxing.shared.environment }
+            checked.signal()
+        }
+        checker.start()
+        // A check that doesn't wait for the later run finishes while it holds.
+        let finishedWhileHeld = checked.wait(timeout: .now() + 0.5) == .success
+        release.signal()
+        if !finishedWhileHeld { #expect(checked.wait(timeout: .now() + 30) == .success) }
+        #expect(observed.value == EnvironmentConfig.none)
     }
 
     @Test func sandboxedRunRestoresSystem() async throws {
