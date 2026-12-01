@@ -19,7 +19,7 @@ env:
 jobs:
   lint:
     # Pinned to .swiftlint-version so a new release can't change a rule under us.
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -27,12 +27,28 @@ jobs:
         run: |
           version="$(cat .swiftlint-version)"
           curl -fsSL -o swiftlint.zip \
-            "https://github.com/realm/SwiftLint/releases/download/${version}/portable_swiftlint.zip"
+            "https://github.com/realm/SwiftLint/releases/download/${version}/swiftlint_linux_amd64.zip"
           mkdir -p "$RUNNER_TEMP/swiftlint"
-          unzip -oq swiftlint.zip -d "$RUNNER_TEMP/swiftlint"
+          unzip -oq swiftlint.zip swiftlint-static -d "$RUNNER_TEMP/swiftlint"
+          mv "$RUNNER_TEMP/swiftlint/swiftlint-static" "$RUNNER_TEMP/swiftlint/swiftlint"
+          chmod +x "$RUNNER_TEMP/swiftlint/swiftlint"
           echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
+          # Without SourceKit the static binary defaults to Swift 5, skipping
+          # rules that require newer Swift. Use the package's minimum version.
+          swift_version="$(sed -n 's|^// swift-tools-version:[[:space:]]*||p' Package.swift)"
+          echo "SWIFTLINT_SWIFT_VERSION=$swift_version" >> "$GITHUB_ENV"
       - name: SwiftLint version
-        run: swiftlint --version
+        run: |
+          swiftlint --version
+          test "$(swiftlint --version)" = "$(cat .swiftlint-version)"
+      - name: Verify enabled rules support static Linux SwiftLint
+        # All enabled rules are SourceKit-free. Fail if that changes so the
+        # static binary cannot silently skip a newly enabled SourceKit rule.
+        run: |
+          swiftlint rules --enabled | awk -F '|' '
+            $8 ~ /yes/ { print "SourceKit rule unsupported by static Linux SwiftLint:" $2; unsupported=1 }
+            END { exit unsupported }
+          '
       - name: Lint (new violations only)
         run: swiftlint lint --strict --quiet --baseline .swiftlint-baseline.json
       - name: Lint gate regression
