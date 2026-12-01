@@ -1,6 +1,6 @@
 // swift-tools-version:6.2
 import PackageDescription
-#if os(Windows)
+#if os(Windows) || os(Linux)
 import Foundation
 #endif
 
@@ -120,6 +120,38 @@ func androidFiltered(targets list: [Target], plus extraHostGated: [Target] = [])
 // zstd are *not* gated — they're genuinely compiled on macOS, so their probe
 // is legitimate.
 #if os(Linux)
+// libsecret's GIO metadata pulls in GModule's -pthread flags, rejected by
+// SwiftPM. For standard /usr installs, use only the headers and direct link
+// dependencies CSecretShim needs. Preserve installed metadata for custom
+// prefixes/search paths and paths SwiftPM cannot parse (it splits on spaces).
+let libsecretPkgConfig: String = {
+    let installed = "libsecret-1"
+    let metadata = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Sources/CLibSecret/swiftports-libsecret.pc").path
+    guard !metadata.contains(where: { $0.isWhitespace }),
+          ["PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR"].allSatisfy({
+              Context.environment[$0]?.isEmpty != false
+          }) else { return installed }
+
+    let query = Process()
+    query.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    query.arguments = ["pkg-config", "--variable=prefix", installed]
+    let output = Pipe()
+    query.standardOutput = output
+    query.standardError = FileHandle.nullDevice
+    do {
+        try query.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        query.waitUntilExit()
+        guard query.terminationStatus == 0,
+              String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "/usr"
+        else { return installed }
+        return metadata
+    } catch {
+        return installed
+    }
+}()
+
 let secretTargets: [Target] = [
     // CLibSecret exposes the system libsecret headers (pkg-config
     // `libsecret-1`); CSecretShim wraps its C-variadic password API in
@@ -127,7 +159,7 @@ let secretTargets: [Target] = [
     .systemLibrary(
         name: "CLibSecret",
         path: "Sources/CLibSecret",
-        pkgConfig: "libsecret-1",
+        pkgConfig: libsecretPkgConfig,
         providers: [
             .apt(["libsecret-1-dev"]),
             .brew(["libsecret"]),
@@ -747,7 +779,8 @@ let package = Package(
         .systemLibrary(
             name: "CBzip2",
             path: "Sources/CBzip2",
-            pkgConfig: "bzip2",
+            // Debian/Ubuntu ships no bzip2.pc. The modulemap links bz2;
+            // headers are in the system SDK/include paths (vcpkg on Windows).
             providers: [
                 .brew(["bzip2"]),
                 .apt(["libbz2-dev"]),
