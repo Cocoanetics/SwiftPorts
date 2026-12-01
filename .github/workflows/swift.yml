@@ -243,11 +243,10 @@ jobs:
     # 14.52 headers require Clang 22; use the VS 2022 toolset until
     # the Swift toolchain supports the newer STL.
     runs-on: windows-2022
-    # 40 (was 30): the full monorepo build plus a both-traits SQLite rebuild
-    # (recompiling the 10 MB sqlite3.c amalgamation) is tight on the slowest
-    # runner. Combining the trait runs into one step keeps this well under, but
-    # the margin guards against runner variance.
-    timeout-minutes: 40
+    # The full build, public LFS consumer and SQLite traits rebuild have hit
+    # the 40-minute limit with every earlier step passing. Leave headroom
+    # for all test phases and hosted-runner variance.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
       - name: Setup Swift
