@@ -144,12 +144,20 @@ private struct PushFixture: Sendable {
 
     /// Starts an unrelated operation that opens the repository from its path and reads its
     /// branch. The returned semaphore is signalled once it has queued for the libgit2 turn.
+    ///
+    /// It runs with its own `HOME`, so its libgit2 options snapshot is incompatible with the
+    /// push's: matching snapshots share a turn, and a read that joined the push would prove
+    /// nothing about the push releasing it.
     func queueCurrentBranchRead() -> (Task<String?, any Error>, DispatchSemaphore) {
         let queued = DispatchSemaphore(value: 0)
         let latch: @Sendable () -> Void = { queued.signal() }
+        let otherHome = root.appendingPathComponent("other-home")
+        let readerShell = Shell(environment: Environment(
+            variables: ["HOME": otherHome.path, "GIT_CONFIG_NOSYSTEM": "1"], workingDirectory: repository.path))
         let task = Task {
-            try await Libgit2Turnstile.$queuedLatch.withValue(latch) {
-                try await GitRepositoryOperation.run(credentials: nil, shell: shell) { operation in
+            try FileManager.default.createDirectory(at: otherHome, withIntermediateDirectories: true)
+            return try await Libgit2Turnstile.$queuedLatch.withValue(latch) {
+                try await GitRepositoryOperation.run(credentials: nil, shell: readerShell) { operation in
                     try operation.withRepository(at: repository) { try $0.currentBranch() }
                 }
             }
