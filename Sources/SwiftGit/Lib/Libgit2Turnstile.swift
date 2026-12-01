@@ -3,10 +3,9 @@ import ForgeKit
 
 /// Suspends callers whose libgit2 options differ from the active run's.
 /// Matching snapshots share a turn, so a native network operation does not
-/// hold up independent local reads. Matching callers may join the active run
-/// ahead of incompatible waiters; different snapshots keep arrival order
-/// when the active group drains. This favors ongoing native work over switching
-/// process options, which cannot happen until every active reader has left.
+/// hold up independent local reads. Once a caller is queued, new arrivals
+/// queue behind it so the active group can drain. Handoffs preserve arrival
+/// order, granting adjacent matching snapshots together.
 /// A caller without a snapshot requests an exclusive turn.
 final class Libgit2Turnstile: @unchecked Sendable {
     static let shared = Libgit2Turnstile()
@@ -77,7 +76,7 @@ final class Libgit2Turnstile: @unchecked Sendable {
         if case .cancelled = waiter.state {
             lock.unlock()
             turn.resume(throwing: CancellationError())
-        } else if holders > 0 && (snapshot != waiter.snapshot || snapshot == nil) {
+        } else if !waiting.isEmpty || (holders > 0 && (snapshot != waiter.snapshot || snapshot == nil)) {
             waiter.state = .queued(turn)
             waiting.append(waiter)
             lock.unlock()
