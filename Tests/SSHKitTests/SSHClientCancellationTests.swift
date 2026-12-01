@@ -131,6 +131,100 @@ struct SSHClientCancellationTests {
         client.abort()
     }
 
+    @Test("an exec channel kept after its client closed throws instead of using the stopped loop")
+    func retainedExecAfterClose() async throws {
+        let server = try await InProcessSSHServer.start(authentication: .acceptAnyPublicKey, execBehavior: .stall)
+        defer { Task { try? await server.shutdown() } }
+        let client = try await Self.connect(to: server)
+        let exec = try await client.exec("git-receive-pack '/repo.git'")
+        try await client.close()
+        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+
+        await #expect(throws: ChannelError.ioOnClosedChannel) { try await exec.write([0x61]) }
+        await #expect(throws: ChannelError.ioOnClosedChannel) { try await exec.closeStdin() }
+        await #expect(throws: ChannelError.ioOnClosedChannel) {
+            try await exec.sendWindowChange(columns: 80, rows: 24)
+        }
+        await #expect(throws: ChannelError.ioOnClosedChannel) { _ = try await exec.exitStatus }
+        await #expect(throws: ChannelError.ioOnClosedChannel) { try await exec.waitUntilClosed() }
+        #expect(watchdog.disarm() == false)
+    }
+
+    /// An admitted wait held between admission and registering its `get()` callback while
+    /// `close()` runs: the loop must stay up until the wait has registered and resumed, or the
+    /// callback is dropped and the caller hangs.
+    @Test("close() keeps the event loop up until an admitted wait has registered and resumed")
+    func closeDuringAdmittedWaitRegistration() async throws {
+        let server = try await InProcessSSHServer.start(authentication: .acceptAnyPublicKey, execBehavior: .stall)
+        defer { Task { try? await server.shutdown() } }
+        let shutdowns = DispatchSemaphore(value: 0)
+        let observer: @Sendable () -> Void = { shutdowns.signal() }
+        let client = try await SSHClient.$eventLoopGroupShutdownObserver.withValue(observer) {
+            try await Self.connect(to: server)
+        }
+        let exec = try await client.exec("git-receive-pack '/repo.git'")
+
+        let held = DispatchSemaphore(value: 0)
+        let shutDownWhileHeld = DispatchSemaphore(value: 0)
+        let hold: @Sendable () async -> Void = {
+            held.signal()
+            if await signalled(shutdowns, timeout: 0.5) {
+                shutDownWhileHeld.signal()
+                shutdowns.signal()
+            }
+        }
+        let finished = DispatchSemaphore(value: 0)
+        let wait = Task {
+            defer { finished.signal() }
+            _ = try await SSHConnectionLifecycle.$admittedLatch.withValue(hold) { try await exec.exitStatus }
+        }
+        #expect(await signalled(held))
+        let closing = Task { try await client.close() }
+
+        // A regression leaves the wait hung on a stopped loop; fail instead of hanging.
+        let resumed = await signalled(finished)
+        #expect(resumed)
+        #expect(await signalled(shutDownWhileHeld, timeout: 0) == false)
+        if resumed {
+            await #expect(throws: (any Error).self) { try await wait.value }
+            try await closing.value
+            #expect(await signalled(shutdowns))
+        }
+    }
+
+    /// Session opens, a pending exit status and a pending write, plus new opens started at the
+    /// same moment as `close()`: every one must end — none may register its wait on a loop that
+    /// `close()` already shut down — and the group must shut down exactly once.
+    @Test("waits pending or starting while close() runs all end, and the loop shuts down once")
+    func concurrentWaitsDuringClose() async throws {
+        let server = try await InProcessSSHServer.start(authentication: .acceptAnyPublicKey, execBehavior: .stall)
+        defer { Task { try? await server.shutdown() } }
+        for _ in 0..<10 {
+            let shutdowns = DispatchSemaphore(value: 0)
+            let observer: @Sendable () -> Void = { shutdowns.signal() }
+            let client = try await SSHClient.$eventLoopGroupShutdownObserver.withValue(observer) {
+                try await Self.connect(to: server)
+            }
+            let exec = try await client.exec("git-receive-pack '/repo.git'")
+            let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+
+            let pending = [
+                Task { _ = try await exec.exitStatus },
+                Task { try await exec.write([UInt8](repeating: 0x61, count: 16 << 20)) }
+            ]
+            let racing = (0..<8).map { _ in Task { _ = try await client.exec("true") } }
+            try await Task.sleep(nanoseconds: 20_000_000)
+            try await client.close()
+
+            for task in pending + racing {
+                _ = await task.result
+            }
+            #expect(await signalled(shutdowns))
+            #expect(await signalled(shutdowns, timeout: 0.1) == false)
+            #expect(watchdog.disarm() == false)
+        }
+    }
+
     @Test("a pending exit status settles on cancellation and the output streams finish")
     func pendingExitStatus() async throws {
         let server = try await InProcessSSHServer.start(authentication: .acceptAnyPublicKey, execBehavior: .stall)
