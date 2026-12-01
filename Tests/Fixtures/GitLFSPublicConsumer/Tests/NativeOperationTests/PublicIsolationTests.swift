@@ -136,8 +136,14 @@ extension PublicOperationTests {
             while await server.peakObjectTransfers() == 0 { await Task.yield() }
             // A later operation waits for the active push's turn. Cancellation
             // must prevent it from entering the host transaction when admitted.
+            // Matching configuration would share the push's turn and could
+            // enter before `cancel()`, so this one differs and must queue: the
+            // push holds the turn until it is itself cancelled below.
+            var environment = fixture.shell.environment
+            environment.variables["GIT_CONFIG_VALUE_0"] = "queued"
+            let queuedShell = Shell(environment: environment)
             let queued = Task {
-                try await GitLFSKit.withOperation(shell: fixture.shell) { _ in
+                try await GitLFSKit.withOperation(shell: queuedShell) { _ in
                     Issue.record("cancelled queued operation entered its body")
                 }
             }

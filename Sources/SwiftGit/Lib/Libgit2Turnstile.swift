@@ -35,11 +35,13 @@ final class Libgit2Turnstile: @unchecked Sendable {
     }
 
     /// Test latches run outside the lock. A grant latch runs before resuming
-    /// the new owner, so tests can cancel precisely during handoff.
+    /// the new owner, so tests can cancel precisely during handoff; an
+    /// admission latch does the same for a caller admitted at registration.
     struct Latches: Sendable {
         var beforeRegistration: (@Sendable () -> Void)?
         var queued: (@Sendable () -> Void)?
         var granted: (@Sendable () -> Void)?
+        var admitted: (@Sendable () -> Void)?
     }
 
     private let latches: Latches
@@ -87,6 +89,7 @@ final class Libgit2Turnstile: @unchecked Sendable {
             holders += 1
             waiter.state = .granted
             lock.unlock()
+            latches.admitted?()
             turn.resume()
         }
     }
