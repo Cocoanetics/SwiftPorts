@@ -299,6 +299,22 @@ struct SSHClientCancellationTests {
         #expect(channel.isActive == false)
     }
 
+    /// Happy Eyeballs runs the channel initializer once per resolved address and keeps several
+    /// candidates connecting at once; cancellation must close all of them, not only the latest.
+    @Test("cancellation closes every Happy Eyeballs candidate socket the attempt adopted")
+    func everyCandidateSocketClosed() throws {
+        let attempt = SSHConnectionAttempt()
+        let candidates = [EmbeddedChannel(), EmbeddedChannel(), EmbeddedChannel()]
+        for (index, candidate) in candidates.enumerated() {
+            try candidate.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22 + index)).wait()
+            #expect(attempt.adopt(candidate))
+        }
+        #expect(candidates.allSatisfy { $0.isActive })
+
+        attempt.cancel()
+        #expect(candidates.allSatisfy { !$0.isActive })
+    }
+
     private static func connect(to server: InProcessSSHServer) async throws -> SSHClient {
         var knownHosts = KnownHostsStore()
         knownHosts.recordNewHost(

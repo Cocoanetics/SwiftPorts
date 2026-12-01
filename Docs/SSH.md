@@ -189,8 +189,10 @@ own outcome, surfaced as `CancellationError`. Nothing is abandoned.
 
 - **Connect.** A cancelled task never creates an event-loop group. The
   bootstrap's channel initializer hands the socket to an
-  `SSHConnectionAttempt` before TCP connect starts, so cancellation
-  closes it: an in-flight connect fails at once, a stalled handshake's
+  `SSHConnectionAttempt` before TCP connect starts — every candidate
+  socket, when a host name resolves to several addresses and NIO's Happy
+  Eyeballs connector races them — so cancellation closes them all: an
+  in-flight connect fails at once, a stalled handshake's
   host-key promise fails through the close callback, and a socket that
   connects after cancellation won is closed rather than returned. The
   event-loop group is shut down on that path as on every other one.
