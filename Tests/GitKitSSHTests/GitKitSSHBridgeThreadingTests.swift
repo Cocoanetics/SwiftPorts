@@ -25,9 +25,15 @@ import ForgeKit
 struct GitKitSSHBridgeThreadingTests {
 
     @Test("runBlocking uses its own dedicated thread on SE-0417 runtimes")
-    func runBlockingUsesDedicatedThread() throws {
+    func runBlockingUsesDedicatedThread() async throws {
         guard #available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *) else { return }
+        // Sequential calls reuse one idle bridge thread only while no other suite's push holds
+        // or returns bridge threads in between.
+        try await SSHTransportRegistration.exclusively { try Self.assertDedicatedThreadReuse() }
+    }
 
+    @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
+    private static func assertDedicatedThreadReuse() throws {
         // Linux threads inherit the process name. Compare actual Thread identities so a
         // naming failure cannot be mistaken for an executor hop (issue #139), and check
         // that the task-executor preference also survives a real async suspension.

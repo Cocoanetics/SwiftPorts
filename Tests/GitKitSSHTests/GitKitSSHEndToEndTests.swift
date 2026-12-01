@@ -5,8 +5,9 @@
 // `sshd`/`ssh-keygen` is available, matching `SSHClientThrowawaySSHDTests`.
 //
 // Every test registers/unregisters GitKit's process-wide
-// `GitSSHTransport` itself, so the suite runs serialized to avoid two
-// tests racing on that single global slot.
+// `GitSSHTransport` itself, so the suite runs serialized, and takes
+// `SSHTransportRegistration`'s turn so other suites (issue #300's
+// cancellation tests) never race it on that single global slot.
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
@@ -110,8 +111,9 @@ struct GitKitSSHEndToEndTests {
 
         let (configPath, alias) = try writeSSHConfig(sshd, identityPath: identityPath, knownHostsPath: knownHostsPath)
 
-        try GitSSHTransport.register(GitKitSSHTransportProvider(sshConfigPath: configPath))
-        defer { GitSSHTransport.unregister() }
+        let registration = try await SSHTransportRegistration.register(
+            GitKitSSHTransportProvider(sshConfigPath: configPath))
+        defer { registration.unregister() }
 
         // Clone.
         let source = try makeBareSource()
@@ -153,8 +155,8 @@ struct GitKitSSHEndToEndTests {
 
         // The default `~/.ssh/config` — resolved inside the sandbox's home, so the provider gets
         // as far as dialling before the gate decides.
-        try GitSSHTransport.register(GitKitSSHTransportProvider())
-        defer { GitSSHTransport.unregister() }
+        let registration = try await SSHTransportRegistration.register(GitKitSSHTransportProvider())
+        defer { registration.unregister() }
 
         let repo = try Repository.initialize(at: tmp("GitKitSSHSandboxDest"), initialBranch: "main")
         try repo.addRemote(name: "origin", url: URL(string: "ssh://127.0.0.1:9/repo.git")!)
@@ -187,8 +189,9 @@ struct GitKitSSHEndToEndTests {
             .write(toFile: knownHostsPath, atomically: true, encoding: .utf8)
         let (configPath, alias) = try writeSSHConfig(sshd, identityPath: identityPath, knownHostsPath: knownHostsPath)
 
-        try GitSSHTransport.register(GitKitSSHTransportProvider(sshConfigPath: configPath))
-        defer { GitSSHTransport.unregister() }
+        let registration = try await SSHTransportRegistration.register(
+            GitKitSSHTransportProvider(sshConfigPath: configPath))
+        defer { registration.unregister() }
 
         let source = try makeBareSource()
         let cloneDest = tmp("GitKitSSHSaturatedCloneDest")
@@ -214,8 +217,9 @@ struct GitKitSSHEndToEndTests {
             .write(toFile: knownHostsPath, atomically: true, encoding: .utf8)
         let (configPath, alias) = try writeSSHConfig(sshd, identityPath: identityPath, knownHostsPath: knownHostsPath)
 
-        try GitSSHTransport.register(GitKitSSHTransportProvider(sshConfigPath: configPath))
-        defer { GitSSHTransport.unregister() }
+        let registration = try await SSHTransportRegistration.register(
+            GitKitSSHTransportProvider(sshConfigPath: configPath))
+        defer { registration.unregister() }
 
         let destBare = try makeBareDestination()
         let work = try makeWorkRepo()
@@ -270,8 +274,9 @@ struct GitKitSSHEndToEndTests {
         let (configPath, alias) = try writeSSHConfig(
             sshd, identityPath: unauthorizedIdentityPath, knownHostsPath: knownHostsPath)
 
-        try GitSSHTransport.register(GitKitSSHTransportProvider(sshConfigPath: configPath))
-        defer { GitSSHTransport.unregister() }
+        let registration = try await SSHTransportRegistration.register(
+            GitKitSSHTransportProvider(sshConfigPath: configPath))
+        defer { registration.unregister() }
 
         let source = try makeBareSource()
         let dest = tmp("GitKitSSHAuthFailureDest")
@@ -302,8 +307,9 @@ struct GitKitSSHEndToEndTests {
 
         let (configPath, alias) = try writeSSHConfig(sshd, identityPath: identityPath, knownHostsPath: knownHostsPath)
 
-        try GitSSHTransport.register(GitKitSSHTransportProvider(sshConfigPath: configPath))
-        defer { GitSSHTransport.unregister() }
+        let registration = try await SSHTransportRegistration.register(
+            GitKitSSHTransportProvider(sshConfigPath: configPath))
+        defer { registration.unregister() }
 
         let source = try makeBareSource()
         let dest = tmp("GitKitSSHHostKeyMismatchDest")
@@ -332,8 +338,9 @@ struct GitKitSSHEndToEndTests {
 
         let (configPath, alias) = try writeSSHConfig(sshd, identityPath: identityPath, knownHostsPath: knownHostsPath)
 
-        try GitSSHTransport.register(GitKitSSHTransportProvider(sshConfigPath: configPath))
-        defer { GitSSHTransport.unregister() }
+        let registration = try await SSHTransportRegistration.register(
+            GitKitSSHTransportProvider(sshConfigPath: configPath))
+        defer { registration.unregister() }
 
         let missingPath = tmp("GitKitSSHMissingRepo").path
         let dest = tmp("GitKitSSHMissingRepoDest")

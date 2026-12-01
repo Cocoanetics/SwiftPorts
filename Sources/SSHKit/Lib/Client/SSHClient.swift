@@ -23,9 +23,19 @@ public final class SSHClient: @unchecked Sendable {
     private let authDelegate: SSHPublicKeyAuthenticationDelegate
     private let username: String
     private let host: String
-    private let lifecycleLock = NSLock()
-    private var closeStarted = false
+    private let lifecycle: SSHConnectionLifecycle
+    private let shutdownErrorLock = NSLock()
     private var synchronousShutdownError: Error?
+    private let onGroupShutdown: (@Sendable () -> Void)?
+
+    /// Test seam: called once a connection's event-loop group has shut down, on every path —
+    /// failed or cancelled `connect`, `close()`, `closeSynchronously()` and `deinit`. Captured
+    /// when `connect` starts.
+    @TaskLocal static var eventLoopGroupShutdownObserver: (@Sendable () -> Void)?
+
+    /// Test seam: awaited when opening a session channel fails, before the error is mapped — so
+    /// a test can let a concurrent `close()` finish shutting the event loop down first.
+    @TaskLocal static var sessionOpenFailureObserver: (@Sendable () async -> Void)?
 
     private init(
         channel: Channel,
@@ -33,24 +43,30 @@ public final class SSHClient: @unchecked Sendable {
         hostKeyVerifier: SSHHostKeyVerifier,
         authDelegate: SSHPublicKeyAuthenticationDelegate,
         username: String,
-        host: String
+        host: String,
+        onGroupShutdown: (@Sendable () -> Void)?
     ) {
         self.channel = channel
+        self.lifecycle = SSHConnectionLifecycle(connection: channel)
         self.eventLoopGroup = eventLoopGroup
         self.hostKeyVerifier = hostKeyVerifier
         self.authDelegate = authDelegate
         self.username = username
         self.host = host
+        self.onGroupShutdown = onGroupShutdown
     }
 
     deinit {
         // A caller may abandon a connected client without calling `close()`. Closing here makes
         // the channel's teardown callback settle every connect-time promise before the event-loop
         // group goes away; the callback form never blocks this (possibly event-loop) thread.
-        guard self.beginClose() else { return }
+        // Exec channels can outlive the client: the group goes once their admitted waits drain.
+        guard self.lifecycle.beginClose() else { return }
         self.channel.close(promise: nil)
-        self.channel.closeFuture.whenComplete { [eventLoopGroup] _ in
-            eventLoopGroup.shutdownGracefully(queue: SSHClient.shutdownQueue) { _ in }
+        self.channel.closeFuture.whenComplete { [eventLoopGroup, onGroupShutdown, lifecycle] _ in
+            lifecycle.whenDrained {
+                eventLoopGroup.shutdownGracefully(queue: SSHClient.shutdownQueue) { _ in onGroupShutdown?() }
+            }
         }
     }
 
@@ -124,10 +140,13 @@ public final class SSHClient: @unchecked Sendable {
         // Checked before any event loop or socket exists; a no-op when no sandbox is bound (the
         // standalone `ssh`).
         try await Shell.authorize(self.networkAuthorizationURL(host: host, port: port))
+        try Task.checkCancellation()
 
+        let onGroupShutdown = Self.eventLoopGroupShutdownObserver
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let completionPromise = group.next().makePromise(of: Void.self)
         let exhaustedPromise = group.next().makePromise(of: Void.self)
+        let attempt = SSHConnectionAttempt()
 
         do {
             let hostKeyVerifier = SSHHostKeyVerifier(
@@ -143,6 +162,7 @@ public final class SSHClient: @unchecked Sendable {
             let bootstrap = ClientBootstrap(group: group)
                 .channelInitializer { channel in
                     channel.eventLoop.makeCompletedFuture {
+                        guard attempt.adopt(channel) else { throw CancellationError() }
                         let sshHandler = NIOSSHHandler(
                             role: .client(.init(userAuthDelegate: authDelegate, serverAuthDelegate: hostKeyVerifier)),
                             allocator: channel.allocator,
@@ -152,17 +172,10 @@ public final class SSHClient: @unchecked Sendable {
                     }
                 }
 
-            let connectFuture = bootstrap.connect(host: host, port: port)
-            let channel = try await withTaskCancellationHandler {
-                try await connectFuture.get()
-            } onCancel: {
-                // `EventLoopFuture.get()` does not cancel its underlying operation. If the task
-                // is abandoned while TCP connect is in flight, close a channel that arrives later
-                // so neither its handlers nor their promises can leak.
-                connectFuture.whenSuccess { channel in
-                    channel.close(promise: nil)
-                }
-            }
+            // Cancellation closes the socket: an in-flight TCP connect fails at once, and one
+            // that completes after cancellation won is closed rather than handed back.
+            let channel = try await bootstrap.connect(host: host, port: port)
+                .get(tearingDownOnCancel: attempt.cancel)
 
             // swift-nio-ssh 0.15.0 never closes the connection on its own once identities are
             // exhausted (see the note on `SSHPublicKeyAuthenticationDelegate`) — close it ourselves
@@ -180,11 +193,9 @@ public final class SSHClient: @unchecked Sendable {
             }
 
             do {
-                try await withTaskCancellationHandler {
-                    try await completionPromise.futureResult.get()
-                } onCancel: {
-                    channel.close(promise: nil)
-                }
+                // A stalled handshake ends when cancellation closes the socket: the close
+                // callback above then fails `completionPromise`.
+                try await completionPromise.futureResult.get(tearingDownOnCancel: attempt.cancel)
             } catch {
                 try? await channel.close().get()
                 if Task.isCancelled {
@@ -203,12 +214,13 @@ public final class SSHClient: @unchecked Sendable {
                 hostKeyVerifier: hostKeyVerifier,
                 authDelegate: authDelegate,
                 username: username,
-                host: host
+                host: host,
+                onGroupShutdown: onGroupShutdown
             )
         } catch {
             completionPromise.fail(error)
             exhaustedPromise.fail(error)
-            try? await self.shutdown(group)
+            try? await self.shutdown(group, onGroupShutdown)
             if Task.isCancelled {
                 throw CancellationError()
             }
@@ -248,11 +260,14 @@ public final class SSHClient: @unchecked Sendable {
                 pseudoTerminalAllocated = try await self.requestPseudoTerminal(
                     pseudoTerminal, required: pseudoTerminalRequired, on: session.channel, handler: session.handler)
             } catch {
-                session.channel.close(promise: nil)
+                self.lifecycle.ifOpen { session.channel.close(promise: nil) }
                 throw error
             }
         }
-        try await session.channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)).get()
+        try await self.lifecycle.perform {
+            session.channel.triggerUserOutboundEvent(
+                SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false))
+        }
         return session.makeExecChannel(hasPseudoTerminal: pseudoTerminalAllocated)
     }
 
@@ -270,11 +285,13 @@ public final class SSHClient: @unchecked Sendable {
                 pseudoTerminalAllocated = try await self.requestPseudoTerminal(
                     pseudoTerminal, required: pseudoTerminalRequired, on: session.channel, handler: session.handler)
             } catch {
-                session.channel.close(promise: nil)
+                self.lifecycle.ifOpen { session.channel.close(promise: nil) }
                 throw error
             }
         }
-        try await session.channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: false)).get()
+        try await self.lifecycle.perform {
+            session.channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: false))
+        }
         return session.makeExecChannel(hasPseudoTerminal: pseudoTerminalAllocated)
     }
 
@@ -283,6 +300,7 @@ public final class SSHClient: @unchecked Sendable {
     /// `SSHExecChannel` until the caller knows whether a PTY actually ended up allocated.
     private struct PendingSessionChannel {
         let channel: Channel
+        let lifecycle: SSHConnectionLifecycle
         let handler: SSHExecChannelHandler
         let stdout: AsyncStream<[UInt8]>
         let stderr: AsyncStream<[UInt8]>
@@ -294,6 +312,7 @@ public final class SSHClient: @unchecked Sendable {
                 stdout: self.stdout,
                 stderr: self.stderr,
                 exitStatusPromise: self.exitStatusPromise,
+                lifecycle: self.lifecycle,
                 hasPseudoTerminal: hasPseudoTerminal)
         }
     }
@@ -304,52 +323,77 @@ public final class SSHClient: @unchecked Sendable {
     private func openSessionChannel() async throws -> PendingSessionChannel {
         let (stdout, stdoutContinuation) = AsyncStream<[UInt8]>.makeStream()
         let (stderr, stderrContinuation) = AsyncStream<[UInt8]>.makeStream()
-        let exitStatusPromise = self.channel.eventLoop.makePromise(of: Int32.self)
-        let handler = SSHExecChannelHandler(
-            stdoutContinuation: stdoutContinuation,
-            stderrContinuation: stderrContinuation,
-            exitStatusPromise: exitStatusPromise
-        )
 
-        // Chained entirely in NIOSSHHandler-returning future below the final `.get()`, since
-        // `NIOSSHHandler` is explicitly not `Sendable` and can't cross the `await` boundary itself.
-        let channelFuture = self.channel.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler -> EventLoopFuture<Channel> in
-            let channelPromise = self.channel.eventLoop.makePromise(of: Channel.self)
-            sshHandler.createChannel(channelPromise, channelType: .session) { childChannel, channelType in
-                guard channelType == .session else {
-                    return childChannel.eventLoop.makeFailedFuture(SSHClientChannelError.unexpectedChannelType)
+        // Everything that schedules onto the event loop starts inside the lifecycle's admission,
+        // which `close()` drains before shutting that loop down. Both promises below are settled
+        // by callbacks on the loop — which run before this task resumes — never from the Swift
+        // executor afterwards, where a concurrent `close()` could already have stopped the loop
+        // (a dropped completion, then NIO's leaking-promise trap). The promise is only created
+        // once admitted, so a refused open leaves none behind.
+        var session: (handler: SSHExecChannelHandler, exitStatusPromise: EventLoopPromise<Int32>)?
+        let openChannel = {
+            let exitStatusPromise = self.channel.eventLoop.makePromise(of: Int32.self)
+            let handler = SSHExecChannelHandler(
+                stdoutContinuation: stdoutContinuation,
+                stderrContinuation: stderrContinuation,
+                exitStatusPromise: exitStatusPromise
+            )
+
+            // Chained entirely in NIOSSHHandler-returning future below the final `.get()`, since
+            // `NIOSSHHandler` is explicitly not `Sendable` and can't cross the `await` boundary itself.
+            let channelFuture = self.channel.pipeline.handler(type: NIOSSHHandler.self)
+                .flatMap { sshHandler -> EventLoopFuture<Channel> in
+                    let channelPromise = self.channel.eventLoop.makePromise(of: Channel.self)
+                    sshHandler.createChannel(channelPromise, channelType: .session) { childChannel, channelType in
+                        guard channelType == .session else {
+                            return childChannel.eventLoop.makeFailedFuture(SSHClientChannelError.unexpectedChannelType)
+                        }
+                        return childChannel.eventLoop.makeCompletedFuture {
+                            try childChannel.pipeline.syncOperations.addHandler(handler)
+                        }
+                    }
+                    // swift-nio-ssh 0.15.0 never resolves `channelPromise` on its own once identities are
+                    // exhausted (see the note on `SSHPublicKeyAuthenticationDelegate`) — without this,
+                    // `channelPromise` leaks (and traps, in debug builds) instead of failing. Resolving the
+                    // same promise twice is safe: `EventLoopPromise` only honors the first call.
+                    self.authDelegate.exhaustedPromise.futureResult.whenSuccess {
+                        channelPromise.fail(SSHClientChannelError.authenticationExhausted)
+                    }
+                    return channelPromise.futureResult
                 }
-                return childChannel.eventLoop.makeCompletedFuture {
-                    try childChannel.pipeline.syncOperations.addHandler(handler)
+            channelFuture.whenComplete { [authDelegate = self.authDelegate] result in
+                switch result {
+                case .success:
+                    // A successfully opened session proves authentication completed. Settle the
+                    // exhaustion signal with a failure so its `whenSuccess` teardown hooks stay
+                    // dormant and the promise cannot remain pending until deallocation. The
+                    // installed handler now owns `exitStatusPromise`.
+                    authDelegate.exhaustedPromise.fail(SSHClientChannelError.authenticationCompleted)
+                case .failure(let error):
+                    // `handler` (and the `exitStatusPromise` it owns) never got installed on any
+                    // pipeline, so nothing else will ever fulfill it — fail it here instead of leaking.
+                    exitStatusPromise.fail(error)
                 }
             }
-            // swift-nio-ssh 0.15.0 never resolves `channelPromise` on its own once identities are
-            // exhausted (see the note on `SSHPublicKeyAuthenticationDelegate`) — without this,
-            // `channelPromise` leaks (and traps, in debug builds) instead of failing. Resolving the
-            // same promise twice is safe: `EventLoopPromise` only honors the first call.
-            self.authDelegate.exhaustedPromise.futureResult.whenSuccess {
-                channelPromise.fail(SSHClientChannelError.authenticationExhausted)
-            }
-            return channelPromise.futureResult
+            session = (handler, exitStatusPromise)
+            return channelFuture
         }
 
         let childChannel: Channel
         do {
-            childChannel = try await channelFuture.get()
+            // A stalled authentication or channel open ends when cancellation closes the
+            // connection: NIOSSH then fails every pending channel creation.
+            childChannel = try await self.lifecycle.perform(openChannel)
         } catch {
-            // `handler` (and the `exitStatusPromise` it owns) never got installed on any
-            // pipeline, so nothing else will ever fulfill it — fail it here instead of leaking.
-            exitStatusPromise.fail(error)
+            await Self.sessionOpenFailureObserver?()
+            if error is CancellationError { throw error }
             throw self.faithfulError(for: error)
         }
 
-        // A successfully opened session proves authentication completed. Settle the exhaustion
-        // signal with a failure so its `whenSuccess` teardown hooks stay dormant and the promise
-        // cannot remain pending until deallocation.
-        self.authDelegate.exhaustedPromise.fail(SSHClientChannelError.authenticationCompleted)
-
+        guard let session else { preconditionFailure("an opened session channel was admitted") }
         return PendingSessionChannel(
-            channel: childChannel, handler: handler, stdout: stdout, stderr: stderr, exitStatusPromise: exitStatusPromise)
+            channel: childChannel, lifecycle: self.lifecycle, handler: session.handler, stdout: stdout,
+            stderr: stderr, exitStatusPromise: session.exitStatusPromise)
     }
 
     /// Sends a `pty-req` and waits for the peer's `SSH_MSG_CHANNEL_SUCCESS`/`_FAILURE`, matching
@@ -371,12 +415,16 @@ public final class SSHClient: @unchecked Sendable {
     ) async throws -> Bool {
         var request = request
         request.wantReply = true
-        let replyPromise = channel.eventLoop.makePromise(of: Bool.self)
-        try await channel.eventLoop.submit {
-            handler.expectReply(replyPromise)
-        }.get()
-        try await channel.triggerUserOutboundEvent(request).get()
-        let accepted = try await replyPromise.futureResult.get()
+        // The handler owns `replyPromise` once armed, and fails it when the channel goes inactive.
+        var reply: EventLoopPromise<Bool>?
+        try await self.lifecycle.perform {
+            let replyPromise = channel.eventLoop.makePromise(of: Bool.self)
+            reply = replyPromise
+            return channel.eventLoop.submit { handler.expectReply(replyPromise) }
+        }
+        guard let reply else { preconditionFailure("an armed reply was admitted") }
+        try await self.lifecycle.perform { channel.triggerUserOutboundEvent(request) }
+        let accepted = try await self.lifecycle.perform { reply.futureResult }
         if !accepted && required {
             throw SSHClientChannelError.pseudoTerminalRequestFailed
         }
@@ -385,14 +433,31 @@ public final class SSHClient: @unchecked Sendable {
 
     /// Closes the connection.
     public func close() async throws {
-        guard self.beginClose() else { return }
+        guard self.lifecycle.beginClose() else { return }
+        var closeError: Error?
         do {
             try await self.channel.close().get()
         } catch ChannelError.alreadyClosed {
-            // Already torn down — e.g. by the auth-exhaustion workaround on `connect`/`exec`, or by
-            // the peer. Not an error a caller should see; fall through to shut down the group.
+            // Already torn down — e.g. by the auth-exhaustion workaround on `connect`/`exec`, by
+            // the peer, or by a cancelled wait. Not an error a caller should see; fall through to
+            // shut down the group.
+        } catch {
+            closeError = error
         }
-        try await Self.shutdown(self.eventLoopGroup)
+        // The closed connection has settled every admitted wait; let them resume on a live loop.
+        await self.lifecycle.drained()
+        try await Self.shutdown(self.eventLoopGroup, self.onGroupShutdown)
+        if let closeError { throw closeError }
+    }
+
+    /// Requests the connection's closure without waiting for it, settling every exec channel's
+    /// pending write and exit-status wait. Safe from any thread, including a task-cancellation
+    /// handler; the event-loop group still needs `close()`/`closeSynchronously()` (or `deinit`).
+    @_spi(GitKitSSH)
+    public func abort() {
+        // Once `close()` has begun it closes the channel itself, and its event loop may already
+        // be gone.
+        self.lifecycle.ifOpen { self.channel.close(promise: nil) }
     }
 
     /// Synchronous teardown for GitKit's synchronous libgit2 transport callback. NIO expressly
@@ -401,42 +466,38 @@ public final class SSHClient: @unchecked Sendable {
     @_spi(GitKitSSH)
     public func closeSynchronously() throws {
         precondition(!self.channel.eventLoop.inEventLoop, "SSHClient.closeSynchronously() must not run on an EventLoop")
-        guard self.beginClose() else { return }
+        guard self.lifecycle.beginClose() else { return }
+        var closeError: Error?
         do {
             try self.channel.close().wait()
         } catch ChannelError.alreadyClosed {
-            // The peer or authentication-exhaustion workaround already closed it.
+            // The peer, the authentication-exhaustion workaround or `abort()` already closed it.
+        } catch {
+            closeError = error
         }
         let shutdownComplete = DispatchSemaphore(value: 0)
-        self.eventLoopGroup.shutdownGracefully(queue: Self.shutdownQueue) { error in
-            self.lifecycleLock.lock()
-            self.synchronousShutdownError = error
-            self.lifecycleLock.unlock()
-            shutdownComplete.signal()
+        // The closed connection has settled every admitted wait; let them resume on a live loop.
+        self.lifecycle.whenDrained {
+            self.eventLoopGroup.shutdownGracefully(queue: Self.shutdownQueue) { error in
+                self.shutdownErrorLock.withLock { self.synchronousShutdownError = error }
+                self.onGroupShutdown?()
+                shutdownComplete.signal()
+            }
         }
         shutdownComplete.wait()
-        self.lifecycleLock.lock()
-        let shutdownError = self.synchronousShutdownError
-        self.lifecycleLock.unlock()
-        if let shutdownError {
-            throw shutdownError
+        let shutdownError = self.shutdownErrorLock.withLock { self.synchronousShutdownError }
+        if let error = closeError ?? shutdownError {
+            throw error
         }
-    }
-
-    private func beginClose() -> Bool {
-        self.lifecycleLock.lock()
-        defer { self.lifecycleLock.unlock() }
-        guard !self.closeStarted else { return false }
-        self.closeStarted = true
-        return true
     }
 
     /// NIO's convenience async shutdown overload delivers through the global dispatch queue,
     /// which may itself be occupied by cooperative-pool workers. Use an independent serial queue
     /// so both ordinary async teardown and GitKitSSH's saturated-pool path can make progress.
-    private static func shutdown(_ group: EventLoopGroup) async throws {
+    private static func shutdown(_ group: EventLoopGroup, _ onShutdown: (@Sendable () -> Void)?) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             group.shutdownGracefully(queue: Self.shutdownQueue) { error in
+                onShutdown?()
                 if let error {
                     continuation.resume(throwing: error)
                 } else {

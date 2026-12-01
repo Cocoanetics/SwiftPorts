@@ -178,6 +178,63 @@ promises on every path. Dropping a connected `SSHClient` without an
 explicit `close()` also initiates that teardown. This prevents NIO's
 debug promise-leak trap when a connection attempt is abandoned midway.
 
+#### Cancellation (issue #300)
+
+`EventLoopFuture.get()` ignores task cancellation, so cancelling a task
+alone never ends a wait on a stalled peer. Every NIO wait in `SSHClient`
+and `SSHExecChannel` instead pairs the wait with resource teardown:
+cancellation requests the connection's closure (`close(promise: nil)`,
+never blocking an event loop), and the wait then ends with the future's
+own outcome, surfaced as `CancellationError`. Nothing is abandoned.
+
+- **Connect.** A cancelled task never creates an event-loop group. The
+  bootstrap's channel initializer hands the socket to an
+  `SSHConnectionAttempt` before TCP connect starts — every candidate
+  socket, when a host name resolves to several addresses and NIO's Happy
+  Eyeballs connector races them — so cancellation closes them all: an
+  in-flight connect fails at once, a stalled handshake's
+  host-key promise fails through the close callback, and a socket that
+  connects after cancellation won is closed rather than returned. The
+  event-loop group is shut down on that path as on every other one.
+- **Session establishment.** Opening the session channel (which waits
+  for user authentication), `pty-req`, and the `exec`/`shell` request
+  close the connection when cancelled; NIOSSH then fails every pending
+  channel creation.
+- **Exec channel.** `write`, `closeStdin`, `sendWindowChange`,
+  `exitStatus` and `waitUntilClosed` close the *whole connection* when
+  cancelled. Closing only the session channel would wait for the peer's
+  `SSH_MSG_CHANNEL_CLOSE`, so a stalled peer could still hold the wait;
+  dropping the connection fails pending writes, the exit status, and
+  finishes stdout/stderr.
+
+GitKitSSH bridges every libgit2 transport call (connect, read, write,
+and the EOF exit-status/stderr wait) through `BlockingBridge`, which
+carries the native operation's cancellation (`BlockingBridgeCancellation`
+from `GitRepositoryOperation`/`GitClient`). Cancelling that bridge calls
+`SSHClient.abort()` (SPI). libgit2 then sees the read or write fail,
+unwinds, and closes the channel. `close()` runs on libgit2's own thread,
+outside the cancelled bridge, and is idempotent. A connection that
+finishes opening after cancellation won is closed by the bridge's
+`onDiscard`, never handed to libgit2. The libgit2 turn is released
+once the native operation has unwound. `GitKitSSHCancellationTests`
+checks this for a real `Repository.push` and a plain `GitClient.push`,
+each stalled on read, write and connect. A queued operation reads the
+repository's branch within 2 seconds of the cancel, or 5 seconds over
+a real loopback socket.
+
+A cancelled push can leave the remote in an indeterminate state: the
+peer may already have received, and applied, part of it. Nothing
+retries automatically, and nothing falls back to an external `git` or
+`ssh`.
+
+**Deferred: `ConnectTimeout`, `ServerAliveInterval`,
+`ServerAliveCountMax`.** `SSHConfig` recognizes these keywords but does
+not implement them. A peer that stalls is detected only when the caller
+cancels. There is no default idle deadline either: an arbitrary one
+would differ from OpenSSH, which waits indefinitely when these options
+are unset. Implementing OpenSSH's connect-timeout and keepalive
+semantics is separate work.
+
 ### Scope (issue #112)
 
 - `ssh_config(5)`: `Host`, `HostName`, `Port`, `User`, `IdentityFile`,
