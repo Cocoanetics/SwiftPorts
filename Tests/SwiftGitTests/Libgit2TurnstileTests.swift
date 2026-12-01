@@ -300,6 +300,54 @@ extension Libgit2TurnstileTests {
         #expect(try holder.join().get() == 0)
     }
 
+    @Test("a matching caller cancelled before sharing the active turn never runs and releases it",
+          arguments: [false, true])
+    @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
+    func sharedAdmissionCancellation(atAdmission: Bool) throws {
+        let queued = Latch()
+        let entered = Latch()
+        let release = Latch()
+        let reached = Latch()
+        let resume = Latch()
+        let armed = Box(false)
+        let bodies = Box(0)
+        let key = Libgit2Sandboxing.shared.snapshot(for: nil)
+        let pause: @Sendable () -> Void = {
+            guard armed.withValue({ $0 }) else { return }
+            reached.signal()
+            resume.wait()
+        }
+        let turnstile = Libgit2Turnstile(latches: .init(
+            beforeRegistration: atAdmission ? nil : pause,
+            queued: { queued.signal() },
+            admitted: atAdmission ? pause : nil))
+        let holder = Job {
+            try await turnstile.run(sharing: key) { entered.signal(); release.wait(); return 0 }
+        }
+        defer { release.signal(); resume.signal() }
+        entered.wait()
+        armed.withValue { $0 = true }
+        let cancelled = Job {
+            try await turnstile.run(sharing: key) { bodies.withValue { $0 += 1 }; return 1 }
+        }
+        // Either before registering, or admitted beside the holder but not yet
+        // resumed: the matching snapshot takes no queue position in between.
+        reached.wait()
+        armed.withValue { $0 = false }
+        cancelled.cancel()
+        resume.signal()
+        #expect(throws: CancellationError.self) { try cancelled.join().get() }
+        #expect(bodies.withValue { $0 } == 0)
+        // An exclusive caller is admitted only once every holder has left, so
+        // a share the cancelled caller kept would leave it queued forever.
+        let exclusive = Job { try await turnstile.run { 2 } }
+        queued.wait()
+        release.signal()
+        #expect(try holder.join().get() == 0)
+        #expect(try exclusive.join().get() == 2)
+        #expect(bodies.withValue { $0 } == 0)
+    }
+
     @Test("queued matching snapshots are granted together after an exclusive holder")
     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, *)
     func matchingSnapshotBatch() throws {
