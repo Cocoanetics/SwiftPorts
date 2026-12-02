@@ -5,7 +5,11 @@ import Testing
 @Suite struct ProjectMutationDecodingTests {
     @Test func decodesCreateProjectResponse() throws {
         let json = #"""
-            {"createProjectV2":{"projectV2":{"id":"PVT_x","number":7,"title":"My Project","shortDescription":null,"url":"https://github.com/users/me/projects/7","closed":false,"public":false,"readme":null,"createdAt":"2024-01-01T00:00:00Z","updatedAt":"2024-01-01T00:00:00Z"}}}
+            {"createProjectV2":{"projectV2":{
+              "id":"PVT_x","number":7,"title":"My Project","shortDescription":null,
+              "url":"https://github.com/users/me/projects/7","closed":false,"public":false,"readme":null,
+              "createdAt":"2024-01-01T00:00:00Z","updatedAt":"2024-01-01T00:00:00Z"
+            }}}
             """#
         let response = try JSONDecoder.gitHub().decode(
             CreateProjectResponse.self, from: Data(json.utf8))
