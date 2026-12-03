@@ -12,7 +12,7 @@ final class GenericPackageTransport: Sendable {
     private let retry: GenericPackageRetryPolicy
 
     init(configuration: URLSessionConfiguration, logger: Logger, retry: GenericPackageRetryPolicy = .init()) {
-        let isolated = configuration.copy() as! URLSessionConfiguration
+        let isolated = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
         isolated.httpAdditionalHeaders = nil
         isolated.httpCookieStorage = nil
         isolated.httpShouldSetCookies = false
@@ -20,8 +20,10 @@ final class GenericPackageTransport: Sendable {
         isolated.urlCache = nil
         isolated.requestCachePolicy = .reloadIgnoringLocalCacheData
         isolated.timeoutIntervalForRequest = min(30, max(0.001, isolated.timeoutIntervalForRequest))
-        isolated.timeoutIntervalForResource = min(30, max(0.001, isolated.timeoutIntervalForResource))
-        self.session = URLSession(configuration: isolated, delegate: GenericPackageSessionDelegate(), delegateQueue: nil)
+        isolated.timeoutIntervalForResource = min(
+            30, max(0.001, isolated.timeoutIntervalForResource))
+        self.session = URLSession(
+            configuration: isolated, delegate: GenericPackageSessionDelegate(), delegateQueue: nil)
         self.logger = logger
         self.retry = retry
     }
@@ -49,7 +51,9 @@ final class GenericPackageTransport: Sendable {
                 try Task.checkCancellation()
                 // Rebuild every request: neither Foundation's proposed redirect nor server
                 // response headers may introduce credentials, cookies or referrers.
-                var request = URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+                var request = URLRequest(
+                    url: current, cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: session.configuration.timeoutIntervalForRequest)
                 request.httpMethod = method
                 request.httpShouldHandleCookies = false
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -61,11 +65,14 @@ final class GenericPackageTransport: Sendable {
                 logger.debug("Generic package \(method) attempt \(attempt + 1)")
                 let body: Data
                 let response: URLResponse
+                let delegate = GenericPackageSessionDelegate()
                 do {
-                    (body, response) = try await session.data(for: request)
+                    (body, response) = try await session.data(for: request, delegate: delegate)
                 } catch {
                     try Task.checkCancellation()
-                    if (error as? URLError)?.code == .cancelled { throw CancellationError() }
+                    if let status = delegate.rejectedAuthenticationStatus {
+                        throw GenericPackageFailure.http(status)
+                    }
                     let nsError = error as NSError
                     let code = nsError.domain == NSURLErrorDomain ? nsError.code : 0
                     let safe = GenericPackageFailure.network(code: code, upload: upload).apiError

@@ -44,10 +44,12 @@ enum GenericPackageRoute {
     }
 
     static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
-        lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
+        let leftScheme = lhs.scheme?.lowercased()
+        let rightScheme = rhs.scheme?.lowercased()
+        return leftScheme == rightScheme
             && lhs.host?.lowercased() == rhs.host?.lowercased()
-            && (lhs.port ?? (lhs.scheme == "https" ? 443 : 80))
-                == (rhs.port ?? (rhs.scheme == "https" ? 443 : 80))
+            && (lhs.port ?? (leftScheme == "https" ? 443 : 80))
+                == (rhs.port ?? (rightScheme == "https" ? 443 : 80))
     }
 
     static func redirect(_ location: String?, from source: URL, secrets: [String]) throws -> URL {

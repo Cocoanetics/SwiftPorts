@@ -27,11 +27,14 @@ struct GenericPackageRetryPolicy: Sendable {
         guard response?.statusCode == 429 else { return jitter }
         let now = now()
         var required: [Double] = []
-        if let reset = response?.value(forHTTPHeaderField: "RateLimit-Reset"),
-           let epoch = Double(reset), epoch.isFinite, epoch >= 0 {
-            required.append(max(0, epoch - now.timeIntervalSince1970))
+        if let reset = response?.value(forHTTPHeaderField: "RateLimit-Reset"), let epoch = Double(reset) {
+            if epoch == .infinity { return nil }
+            if epoch.isFinite && epoch >= 0 {
+                required.append(max(0, epoch - now.timeIntervalSince1970))
+            }
         }
         if let value = response?.value(forHTTPHeaderField: "Retry-After") {
+            if Double(value) == .infinity { return nil }
             if let seconds = Double(value), seconds.isFinite, seconds >= 0 {
                 required.append(seconds)
             } else {
