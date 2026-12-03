@@ -58,6 +58,8 @@ are rejected. Upload redirects and authentication-driven body replays are disabl
 
 Downloads retry transient transport failures, 429 and 5xx except 501, at most five
 times after the initial attempt, with cancellation and a 30-second request ceiling.
+Retries resume at the failed destination URL, retaining the current credential
+state instead of restarting at the original GitLab route.
 Backoff follows client-go's linear service-interruption jitter and exponential
 rate-limit fallback; valid `RateLimit-Reset` and `Retry-After` seconds
 or HTTP dates are respected for 429. A required wait above 30 seconds stops the

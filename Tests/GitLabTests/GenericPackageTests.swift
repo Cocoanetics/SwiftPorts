@@ -21,7 +21,7 @@ struct GenericPackageTests {
                   session: URLSession(configuration: GenericPackageURLProtocol.configuration()))
     }
 
-    private func transport(
+    func transport(
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { _ in },
         now: Date = Date(timeIntervalSince1970: 1_000),
         configuration: URLSessionConfiguration? = nil, messages: TestLockedBox<[String]> = .init([])

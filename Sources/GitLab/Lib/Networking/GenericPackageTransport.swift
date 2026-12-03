@@ -45,8 +45,9 @@ final class GenericPackageTransport: Sendable {
         let upload = data != nil
         let method = upload ? "PUT" : "GET"
         var selected = credential
+        var retryTarget = url
         for attempt in 0...(upload ? 0 : 5) {
-            var current = url
+            var current = retryTarget
             var redirects = 0
             var responseForRetry: HTTPURLResponse?
             var failure: APIError?
@@ -110,6 +111,8 @@ final class GenericPackageTransport: Sendable {
                 failure = safe
                 break
             }
+            // Retry the failed destination, not a private origin with stripped credentials.
+            retryTarget = current
             guard attempt < 5, let delay = retry.delay(attempt: attempt, response: responseForRetry) else {
                 throw failure ?? GenericPackageFailure.invalidResponse.apiError
             }
