@@ -277,7 +277,7 @@ struct GenericPackageTests {
         config.timeoutIntervalForRequest = 2
         config.timeoutIntervalForResource = 50
         let transport = transport(configuration: config)
-        let clean = transport.session.configuration
+        let clean = transport.sessionConfiguration
         #expect(clean.httpAdditionalHeaders?.isEmpty ?? true)
         #expect(clean.urlCredentialStorage == nil)
         #expect(clean.httpCookieStorage == nil)

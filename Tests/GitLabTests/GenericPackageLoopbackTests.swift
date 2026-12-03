@@ -80,19 +80,22 @@ struct GenericPackageLoopbackTests {
         await object.stop()
     }
 
-    @Test func realAuthenticationChallengeCannotReplayUpload() async throws {
+    @Test(arguments: [true, false])
+    func realAuthenticationChallengeCannotReplayUpload(upload: Bool) async throws {
         let seen = TestLockedBox(0)
         let server = try await GenericPackageLoopbackServer.start { _, _ in
             seen.withLock { $0 += 1 }
             return (401, ["WWW-Authenticate": "Basic realm=\"packages\""], Data())
         }
         do {
-            _ = try await transport().transfer(url: server.url, data: Data([1]),
+            _ = try await transport().transfer(url: server.url, data: upload ? Data([1]) : nil,
                                                credential: .privateToken("loopback-token"), secrets: ["loopback-token"])
             Issue.record("Expected authentication failure")
         } catch {
             #expect(!error.localizedDescription.contains("loopback-token"))
-            if case APIError.unauthenticated = error {} else { Issue.record("Expected 401 mapping") }
+            if case APIError.unauthenticated = error {} else {
+                Issue.record("Expected 401 mapping, received \(error)")
+            }
         }
         #expect(seen.withLock { $0 } == 1)
         await server.stop()

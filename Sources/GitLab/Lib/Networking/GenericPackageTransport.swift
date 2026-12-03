@@ -7,7 +7,7 @@ import FoundationNetworking
 
 /// Inherits the injected session's configuration, not its delegate or implicit credentials.
 final class GenericPackageTransport: Sendable {
-    let session: URLSession
+    let sessionConfiguration: URLSessionConfiguration
     private let logger: Logger
     private let retry: GenericPackageRetryPolicy
 
@@ -22,18 +22,21 @@ final class GenericPackageTransport: Sendable {
         isolated.timeoutIntervalForRequest = min(30, max(0.001, isolated.timeoutIntervalForRequest))
         isolated.timeoutIntervalForResource = min(
             30, max(0.001, isolated.timeoutIntervalForResource))
-        self.session = URLSession(
-            configuration: isolated, delegate: GenericPackageSessionDelegate(), delegateQueue: nil)
+        self.sessionConfiguration = isolated
         self.logger = logger
         self.retry = retry
     }
-
-    deinit { session.invalidateAndCancel() }
 
     func transfer(
         url: URL, data: Data?, credential: GenericPackageCredential?, secrets: [String]
     ) async throws -> Data {
         try credential?.validate()
+        // FoundationNetworking can dispatch authentication to the session delegate
+        // instead of the delegate passed to data(for:delegate:). Keep both the
+        // rejection state and session local to this transfer, including concurrent calls.
+        let delegate = GenericPackageSessionDelegate()
+        let session = URLSession(configuration: sessionConfiguration, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
         let upload = data != nil
         let method = upload ? "PUT" : "GET"
         var selected = credential
@@ -65,7 +68,6 @@ final class GenericPackageTransport: Sendable {
                 logger.debug("Generic package \(method) attempt \(attempt + 1)")
                 let body: Data
                 let response: URLResponse
-                let delegate = GenericPackageSessionDelegate()
                 do {
                     (body, response) = try await session.data(for: request, delegate: delegate)
                 } catch {
