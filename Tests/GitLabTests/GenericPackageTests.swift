@@ -13,8 +13,11 @@ struct GenericPackageTests {
     private let binary = Data([0, 0xFF, 0x80, 10, 13, 0])
     private let url = URL(string: "https://gitlab.example/api/v4/projects/1/packages/generic/p/v/f")!
 
-    private func client(host: String = "gitlab.example", token: String? = nil) -> APIClient {
-        APIClient(configuration: Configuration(host: host, token: token),
+    func client(
+        host: String = "gitlab.example", token: String? = nil,
+        userAgent: String = Configuration.defaultUserAgent
+    ) -> APIClient {
+        APIClient(configuration: Configuration(host: host, token: token, userAgent: userAgent),
                   session: URLSession(configuration: GenericPackageURLProtocol.configuration()))
     }
 
@@ -29,12 +32,12 @@ struct GenericPackageTests {
             retry: GenericPackageRetryPolicy(now: { now }, random: { 0 }, sleep: sleep))
     }
 
-    private func download(_ client: APIClient, credential: GenericPackageCredential? = nil) async throws -> Data {
+    func download(_ client: APIClient, credential: GenericPackageCredential? = nil) async throws -> Data {
         try await client.downloadGenericPackage(
             project: "1", packageName: "p", packageVersion: "v", fileName: "f", credential: credential)
     }
 
-    private func upload(_ client: APIClient, bytes: Data = Data()) async throws {
+    func upload(_ client: APIClient, bytes: Data = Data()) async throws {
         try await client.uploadGenericPackage(
             project: "1", packageName: "p", packageVersion: "v", fileName: "f", data: bytes)
     }

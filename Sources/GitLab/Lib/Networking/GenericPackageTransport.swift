@@ -10,8 +10,12 @@ final class GenericPackageTransport: Sendable {
     let sessionConfiguration: URLSessionConfiguration
     private let logger: Logger
     private let retry: GenericPackageRetryPolicy
+    private let userAgent: String
 
-    init(configuration: URLSessionConfiguration, logger: Logger, retry: GenericPackageRetryPolicy = .init()) {
+    init(
+        configuration: URLSessionConfiguration, logger: Logger,
+        userAgent: String = Configuration.defaultUserAgent, retry: GenericPackageRetryPolicy = .init()
+    ) {
         let isolated = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
         isolated.httpAdditionalHeaders = nil
         isolated.httpCookieStorage = nil
@@ -25,6 +29,7 @@ final class GenericPackageTransport: Sendable {
         self.sessionConfiguration = isolated
         self.logger = logger
         self.retry = retry
+        self.userAgent = userAgent
     }
 
     func transfer(
@@ -60,6 +65,7 @@ final class GenericPackageTransport: Sendable {
                 request.httpMethod = method
                 request.httpShouldHandleCookies = false
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
                 if let selected { request.setValue(selected.header.value, forHTTPHeaderField: selected.header.name) }
                 if let data {
                     request.httpBody = data

@@ -36,7 +36,8 @@ public actor APIClient {
         self.configuration = configuration
         self.session = session
         self.logger = logger
-        self.packageTransport = GenericPackageTransport(configuration: session.configuration, logger: logger)
+        self.packageTransport = GenericPackageTransport(
+            configuration: session.configuration, logger: logger, userAgent: configuration.userAgent)
     }
 
     private static func makeDefaultSession() -> URLSession {
