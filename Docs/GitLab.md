@@ -4,6 +4,82 @@ Pure-Swift port of [`gitlab-org/cli`](https://gitlab.com/gitlab-org/cli)
 (`glab`). Targets the `glab issue` surface first; everything else is
 TODO.
 
+## Generic package bytes (SDK)
+
+`APIClient` provides two typed operations, following GitLab's
+[generic-package API](https://docs.gitlab.com/user/packages/generic_packages/):
+
+```swift
+public func uploadGenericPackage(
+    project: String, packageName: String, packageVersion: String, fileName: String,
+    data: Data, credential: GenericPackageCredential? = nil
+) async throws
+
+public func downloadGenericPackage(
+    project: String, packageName: String, packageVersion: String, fileName: String,
+    credential: GenericPackageCredential? = nil
+) async throws -> Data
+```
+
+Pass raw values, including a decimal project ID or `RepositoryReference.fullPath`.
+Do not pass `encodedPath`, pre-encoded coordinates or URLs. Project, package and
+version components are independently UTF-8 percent-escaped (including percent,
+slash and dot). Filename slashes delimit directories; each segment is escaped
+independently, and empty, `.` and `..` filename segments are rejected, matching
+the [upstream client](https://gitlab.com/gitlab-org/api/client-go/-/blob/main/generic_packages.go).
+Self-hosted prefixes and ports are preserved: `git.example:8443/gitlab/` uses
+`https://git.example:8443/gitlab/api/v4/`. Host configuration must have no scheme,
+userinfo, query or fragment; package routes enforce HTTPS.
+
+`GenericPackageCredential` accepts `.privateToken(String)`, `.deployToken(String)`
+or `.jobToken(String)`. An explicit credential takes precedence over
+`configuration.token` (sent as `PRIVATE-TOKEN`); otherwise access is anonymous.
+Exactly one token header is sent, with no Bearer fallback after rejection.
+Credential descriptions redact the value; invalid header values fail before I/O.
+Existing REST calls retain their Bearer and configuration behavior.
+
+Uploads send exact `Data` in one PUT as `application/octet-stream`, require 201,
+and ignore the acknowledgement body. Downloads require 200, request identity
+encoding, and return exact bytes regardless of content type. Both buffer the
+entire body in memory. Partial or conditional responses (206/304), 204, duplicate
+publication failures (400) and conflicts (409) remain errors.
+
+Package operations derive a controlled session from the injected URLSession's
+configuration, preserving protocol classes and networking settings but replacing
+its delegate. Additional headers, cookies, stored credentials and response caching
+are disabled. Redirects are intercepted before transmission; every actual
+request, redirect destination and retry goes through `Shell.authorize` in the
+originating task's context. GET follows at most five redirects per attempt.
+Same-origin redirects retain the selected header (scheme, host and effective
+port must agree); cross-origin object-storage redirects use a fresh anonymous
+request. Credentials stay removed even if a chain returns to GitLab. Downgrades,
+userinfo, malformed destinations and destinations containing known token values
+are rejected. Upload redirects and authentication-driven body replays are disabled.
+
+Downloads retry transient transport failures, 429 and 5xx except 501, at most five
+times after the initial attempt, with cancellation and a 30-second request ceiling.
+Backoff is bounded and jittered; valid `RateLimit-Reset` and `Retry-After` seconds
+or HTTP dates are respected for 429. A required wait above 30 seconds stops the
+operation. Authentication, permissions, missing resources, validation failures,
+redirect policy failures and sandbox denial are not retried. Errors expose fixed
+diagnostics, status codes, numeric transport codes and a placeholder URL, without
+retaining server bodies, URLs, locations or nested transport error payloads.
+Logs include only operation, attempt, status and byte counts.
+
+Uploads have one application-level attempt, even on transport errors, 429 or 5xx.
+An interrupted upload can have succeeded remotely: download and compare bytes
+before deciding whether to publish again. GitLab allows duplicates by default;
+this API cannot guarantee atomic create-if-absent, and does not delete or replace
+conflicts. Consumers must download the remote bytes, compute SHA-256 and compare
+the expected digest before advancing a private tap formula. Checksum response
+headers may be absent on object-storage downloads. Signature checks, formula
+changes and artifact reconciliation belong to the consumer.
+
+Consumers pinned before this API must update their SwiftPorts revision to the
+reviewed merge commit (or a subsequent release containing it) before adopting
+these methods. No registry publication or credentials are required by the fake
+HTTP and loopback regression tests.
+
 ## Targets
 
 | Target / Product | Role |

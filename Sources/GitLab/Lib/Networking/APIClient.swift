@@ -16,6 +16,7 @@ public actor APIClient {
     public let configuration: Configuration
     private let session: URLSession
     private let logger: Logger
+    let packageTransport: GenericPackageTransport
 
     public init(
         configuration: Configuration = .live(),
@@ -35,6 +36,7 @@ public actor APIClient {
         self.configuration = configuration
         self.session = session
         self.logger = logger
+        self.packageTransport = GenericPackageTransport(configuration: session.configuration, logger: logger)
     }
 
     private static func makeDefaultSession() -> URLSession {
