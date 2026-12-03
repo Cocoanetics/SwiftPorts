@@ -310,7 +310,8 @@ struct GenericPackageTests {
                 #expect(succeeds)
             } catch { #expect(!succeeds); assertSafe(error) }
             #expect(calls.withLock { $0 } == (succeeds ? 2 : 6))
-            #expect(waits.withLock { $0 } == (succeeds ? [0.1] : [0.1, 0.2, 0.4, 0.4, 0.4]))
+            let expected = status == 429 ? [0.1, 0.2, 0.4, 0.8, 1.6] : (1...5).map { 0.7 * Double($0) }
+            #expect(waits.withLock { $0 } == (succeeds ? [expected[0]] : expected))
         }
     }
 
@@ -360,6 +361,11 @@ struct GenericPackageTests {
             let response = HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: headers)!
             #expect(policy.delay(attempt: 0, response: response) == expected)
         }
+        let jittered = GenericPackageRetryPolicy(now: { now }, random: { 1 }, sleep: { _ in })
+        #expect(abs((jittered.delay(attempt: 4, response: nil) ?? 0) - 4.5) < 0.00001)
+        let tooLong = HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil,
+                                      headerFields: ["Retry-After": "30"])!
+        #expect(jittered.delay(attempt: 0, response: tooLong) == nil)
     }
 
     @Test func rateLimitWaitAndNoEarlyRetry() async {

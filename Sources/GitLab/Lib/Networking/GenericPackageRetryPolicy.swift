@@ -23,8 +23,12 @@ struct GenericPackageRetryPolicy: Sendable {
     }
 
     func delay(attempt: Int, response: HTTPURLResponse?) -> TimeInterval? {
-        let jitter = min(0.4, 0.1 * pow(2, Double(attempt))) * (1 + min(1, max(0, random())))
-        guard response?.statusCode == 429 else { return jitter }
+        let random = min(1, max(0, random()))
+        // client-go retryHTTPBackoff uses 700–900ms linear jitter for service
+        // interruptions; rateLimitBackoff uses 100ms exponential fallback and
+        // up to 300ms additive jitter. The attempt count also bounds these waits.
+        guard response?.statusCode == 429 else { return (0.7 + 0.2 * random) * Double(attempt + 1) }
+        let jitter = 0.3 * random
         let now = now()
         var required: [Double] = []
         if let reset = response?.value(forHTTPHeaderField: "RateLimit-Reset"), let epoch = Double(reset) {
@@ -50,7 +54,8 @@ struct GenericPackageRetryPolicy: Sendable {
                 }
             }
         }
-        let delay = max(jitter, required.max() ?? 0)
+        let minimum = required.isEmpty ? 0.1 * pow(2, Double(attempt)) : max(0.1, required.max() ?? 0)
+        let delay = minimum + jitter
         return delay.isFinite && delay <= 30 ? delay : nil
     }
 }
