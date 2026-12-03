@@ -1210,7 +1210,10 @@ let package = Package(
         ),
         .testTarget(
             name: "GitLabTests",
-            dependencies: ["GitLab", "ForgeKit"]
+            dependencies: ["GitLab", "ForgeKit",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio")]
                 + (buildingForAndroid ? [] : ["GlabCommand"])
             // Re-add `resources: [.copy("Fixtures")]` once Tests/GitLabTests/Fixtures
             // has any tracked files; the empty dir doesn't survive git checkout.
