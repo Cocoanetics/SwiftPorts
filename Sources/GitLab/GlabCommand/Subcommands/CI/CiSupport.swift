@@ -111,6 +111,7 @@ enum CiSupportError: Error, LocalizedError {
     case jobNotFound(name: String, pipelineId: Int)
     case pipelineHasNoJobs(pipelineId: Int)
     case pipelineHasNoJobNamed(String, pipelineId: Int)
+    case pipelineLookup(String)
 
     var errorDescription: String? {
         switch self {
@@ -122,6 +123,8 @@ enum CiSupportError: Error, LocalizedError {
             return "pipeline \(pipelineId) contains no jobs at all"
         case .pipelineHasNoJobNamed(let name, let pipelineId):
             return "pipeline \(pipelineId) contains no jobs with the name \(name)"
+        case .pipelineLookup(let message):
+            return message
         }
     }
 }

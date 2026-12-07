@@ -211,8 +211,10 @@ glab ci retry [<id>]          --repo, --branch
 glab ci cancel [<id>]         --repo, --branch
 glab ci trigger <id|name>     --repo, --branch, --pipeline-id
                               POST /projects/:id/jobs/:job_id/play of a manual
-                              job (a name is matched in --pipeline-id or the
-                              latest pipeline on the resolved branch)
+                              job (a name is matched in --pipeline-id, or the
+                              branch's latest pipeline, falling back to its MR's
+                              head pipeline; branch defaults to cwd, then the
+                              project's default branch)
 glab ci run                   --repo, --branch, -v KEY=VALUE (repeatable)
 glab ci lint [path|-]         POST /projects/:id/ci/lint of the file content
                               (defaults to .gitlab-ci.yml; `-` reads stdin)

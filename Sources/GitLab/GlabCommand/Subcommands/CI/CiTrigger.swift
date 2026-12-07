@@ -44,16 +44,25 @@ struct CiTrigger: AsyncParsableCommand {
     }
 
     /// A numeric argument is used as the job ID directly; otherwise the
-    /// job is looked up by name in `--pipeline-id`, or the latest
-    /// pipeline for the resolved branch — as upstream `ciutils.GetJobId`.
+    /// job is looked up by name in `--pipeline-id`, or the branch's
+    /// pipeline (with the merge-request fallback) — as upstream
+    /// `ciutils.GetJobId`.
     private func resolveJobID(repo: RepositoryReference, client: APIClient) async throws -> Int {
         if let id = Int(job) { return id }
-        let pipeline = try await CiSupport.resolvePipelineId(
-            explicit: pipelineId,
-            repo: repo,
-            client: client,
-            branch: branch,
-            gitClient: CommandContext.gitClient())
+        let pipeline: Int
+        if let pipelineId {
+            pipeline = pipelineId
+        } else {
+            let ref = await CiSupport.branchOrDefault(
+                branch, repo: repo, client: client, gitClient: CommandContext.gitClient())
+            do {
+                pipeline = try await CiSupport.pipelineWithFallback(
+                    repo: repo, client: client, branch: ref).id
+            } catch {
+                throw CiSupportError.pipelineLookup(
+                    "get pipeline: failed to get pipeline for branch \(ref): \(error.localizedDescription)")
+            }
+        }
         let jobs: [Job] = try await client.paginate(
             "projects/\(repo.encodedPath)/pipelines/\(pipeline)/jobs",
             query: [URLQueryItem(name: "per_page", value: "20")])
