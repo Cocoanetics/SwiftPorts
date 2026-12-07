@@ -24,7 +24,8 @@ struct StringNulTerminatedTests {
         #expect(String(nulTerminated: Self.buffer("/home/zoë/日本", capacity: 64)) == "/home/zoë/日本")
     }
 
-    /// A buffer with no terminator is read whole.
+    /// A buffer with no terminator is read whole — tolerated here, where
+    /// `String(cString:)` trapped.
     @Test func unterminatedBufferIsReadWhole() {
         #expect(String(nulTerminated: Array("abc".utf8).map { CChar(truncatingIfNeeded: $0) }) == "abc")
     }
