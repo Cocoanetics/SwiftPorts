@@ -33,15 +33,13 @@ jobs:
         with:
           xcode-version: "27.0"
       - name: Install C dependencies (Homebrew)
-        # bzip2 / zstd are needed by Bzip2Kit / ZstdKit and by
-        # libarchive's bz2 / zstd filters. xz is no longer needed on
-        # macOS — XzKit now uses Apple's Compression.framework via
-        # `canImport(Compression)` (works on every Apple platform);
-        # libarchive's `lzma` filter is similarly disabled on Apple
-        # via the swift-archive per-platform-traits fork. brotli /
-        # lzfse / lz4 land under the same Apple-framework strategy
-        # when their kits arrive. `brew list || brew install` keeps
-        # the log quiet on already-installed runners.
+        # bzip2 comes from the macOS SDK, and ZstdKit compiles
+        # facebook/zstd from source on macOS (#320), so neither kit
+        # needs Homebrew. swift-archive's CArchive still pkg-configs
+        # Homebrew liblzma / libzstd for libarchive's lzma / zstd
+        # filters until #321; drop `zstd` here together with #321.
+        # `brew list || brew install` keeps the log quiet on
+        # already-installed runners.
         run: |
           for pkg in bzip2 zstd; do
             brew list --versions "$pkg" >/dev/null 2>&1 \
@@ -78,6 +76,11 @@ jobs:
         run: bash Scripts/install-git-lfs-oracle.sh
       - name: Build (macOS)
         run: swift build --build-tests -v
+      - name: Check macOS link portability
+        # Release products must not link Homebrew / /usr/local dylibs (#320).
+        # Drop --allow-known-321 once swift-archive links SDK liblzma and
+        # source-built zstd (#321).
+        run: Scripts/check-macos-link-portability.sh --allow-known-321
       - name: Test (macOS)
         run: swift test -v --skip-build --no-parallel
         # No standalone-binary smoke here (the Linux job carries it,
