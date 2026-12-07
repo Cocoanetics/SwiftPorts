@@ -27,7 +27,7 @@ products=()
 for arg in "$@"; do
     case "$arg" in
         --allow-known-321) allow_known=1 ;;
-        -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "error: unknown option $arg" >&2; exit 2 ;;
         *) products+=("$arg") ;;
     esac
