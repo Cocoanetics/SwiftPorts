@@ -116,9 +116,10 @@ func androidFiltered(targets list: [Target], plus extraHostGated: [Target] = [])
 // Mac host anyway.
 //
 // libsecret is Linux-only (Apple → Keychain, Windows → Credential Manager);
-// liblzma / liblz4 are Linux+Windows (Apple → Compression.framework). bzip2 /
-// zstd are *not* gated — they're genuinely compiled on macOS, so their probe
-// is legitimate.
+// liblzma / liblz4 are Linux+Windows (Apple → Compression.framework); libzstd
+// is Linux+Windows too (macOS → facebook/zstd compiled from source, issue
+// #320, so no Homebrew dylib is linked). bzip2 is *not* gated — CBzip2 has no
+// `pkgConfig:` and links the macOS SDK's libbz2, so nothing is probed.
 #if os(Linux)
 // libsecret's GIO metadata pulls in GModule's -pthread flags, rejected by
 // SwiftPM. For standard /usr installs, use only the headers and direct link
@@ -200,6 +201,14 @@ let compressionShimTargets: [Target] = [
             .apt(["liblz4-dev"]),
         ]
     ),
+    .systemLibrary(
+        name: "CZstd",
+        path: "Sources/CZstd",
+        pkgConfig: "libzstd",
+        providers: [
+            .apt(["libzstd-dev"]),
+        ]
+    ),
 ]
 let xzKitShimDependencies: [Target.Dependency] = [
     .target(name: "CLZMA", condition: .when(platforms: [.linux, .windows])),
@@ -207,10 +216,14 @@ let xzKitShimDependencies: [Target.Dependency] = [
 let lz4KitShimDependencies: [Target.Dependency] = [
     .target(name: "CLz4", condition: .when(platforms: [.linux, .windows])),
 ]
+let zstdKitShimDependencies: [Target.Dependency] = [
+    .target(name: "CZstd", condition: .when(platforms: [.linux, .windows])),
+]
 #else
 let compressionShimTargets: [Target] = []
 let xzKitShimDependencies: [Target.Dependency] = []
 let lz4KitShimDependencies: [Target.Dependency] = []
+let zstdKitShimDependencies: [Target.Dependency] = []
 #endif
 
 // Only Windows compiles the temporary FoundationNetworking #5532 workaround.
@@ -509,6 +522,12 @@ let package = Package(
                           "Bzip2Support",
                           "LZMASupport",
                           "ZstdSupport"]),
+        // Zstandard compiled from source — backs ZstdKit on macOS so it is
+        // built for the package deployment target instead of linking
+        // Homebrew's libzstd (issue #320). swift-archive is to move to the
+        // same package (#321) so the graph carries exactly one zstd.
+        .package(url: "https://github.com/facebook/zstd",
+                 from: "1.5.7"),
 
         // Cocoanetics/GitKit: the libgit2 C library (pristine submodule,
         // curated Windows-safe `CGitKit` module) plus the typed Swift SDK
@@ -792,17 +811,11 @@ let package = Package(
         // this file and appended below via `+ compressionShimTargets`
         // (issue #80) — otherwise their `pkgConfig` (liblzma / liblz4) is
         // probed on macOS, where the CI installs neither, printing spurious
-        // `brew install xz` / `brew install lz4` notes. CBzip2 / CZstd stay
-        // declared unconditionally: they're genuinely compiled on macOS.
-        .systemLibrary(
-            name: "CZstd",
-            path: "Sources/CZstd",
-            pkgConfig: "libzstd",
-            providers: [
-                .brew(["zstd"]),
-                .apt(["libzstd-dev"]),
-            ]
-        ),
+        // `brew install xz` / `brew install lz4` notes. CZstd is host-gated
+        // the same way (issue #320): on macOS ZstdKit compiles facebook/zstd
+        // from source instead of pkg-config'ing Homebrew's libzstd. CBzip2
+        // stays declared unconditionally: it has no `pkgConfig:` and links
+        // the SDK's libbz2 on macOS.
         .target(
             name: "GzipKit",
             dependencies: ["CZlib", .product(name: "ShellKit", package: "ShellKit")],
@@ -943,14 +956,19 @@ let package = Package(
         ),
 
         // MARK: ZstdKit umbrella
-        // Same gating as Bzip2Kit — see comment there.
+        // macOS compiles facebook/zstd's `libzstd` product from source for
+        // the package deployment target, so no Homebrew libzstd dylib is
+        // linked (issue #320). Linux / Windows keep the system libzstd via
+        // the host-gated CZstd shim (`zstdKitShimDependencies`, issue #80).
+        // iOS / tvOS / watchOS / visionOS / Android get neither — the
+        // kit's source-level `#if` empties the module there.
         .target(
             name: "ZstdKit",
             dependencies: [
                 .product(name: "ShellKit", package: "ShellKit"),
-                .target(name: "CZstd",
-                        condition: .when(platforms: [.macOS, .linux, .windows])),
-            ],
+                .product(name: "libzstd", package: "zstd",
+                         condition: .when(platforms: [.macOS])),
+            ] + zstdKitShimDependencies,
             path: "Sources/ZstdKit/Lib"
         ),
         .target(
