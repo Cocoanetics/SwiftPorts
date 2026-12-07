@@ -209,6 +209,10 @@ glab ci status                --repo, --branch, --poll-interval, --once
                               live one-line status; refresh until terminal
 glab ci retry [<id>]          --repo, --branch
 glab ci cancel [<id>]         --repo, --branch
+glab ci trigger <id|name>     --repo, --branch, --pipeline-id
+                              POST /projects/:id/jobs/:job_id/play of a manual
+                              job (a name is matched in --pipeline-id or the
+                              latest pipeline on the resolved branch)
 glab ci run                   --repo, --branch, -v KEY=VALUE (repeatable)
 glab ci lint [path|-]         POST /projects/:id/ci/lint of the file content
                               (defaults to .gitlab-ci.yml; `-` reads stdin)
@@ -327,9 +331,10 @@ cwd remote.
   delete) is wired via the API. The terminal kanban TUI from upstream
   is not ported; `glab issue board view` with no ID opens the boards
   page in a browser, which gives you GitLab's full drag-and-drop UI.
-- **`glab ci config / artifact / delete / get / trigger`** — the rest
+- **`glab ci config / artifact / delete / get`** — the rest
   of the CI surface beyond list / view / trace / status / retry /
-  cancel / run / lint.
+  cancel / trigger / run / lint. `glab ci trigger` needs a job argument;
+  upstream's interactive job picker (no argument) is not ported.
 - **`glab schedule`** — pipeline schedules.
 - **`glab runner`** — runner administration.
 - **`glab snippet ...`**, `glab cluster ...`, `glab incident ...`,

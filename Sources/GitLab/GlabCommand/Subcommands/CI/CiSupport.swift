@@ -109,6 +109,8 @@ enum CiSupport {
 enum CiSupportError: Error, LocalizedError {
     case noBranchAvailable
     case jobNotFound(name: String, pipelineId: Int)
+    case pipelineHasNoJobs(pipelineId: Int)
+    case pipelineHasNoJobNamed(String, pipelineId: Int)
 
     var errorDescription: String? {
         switch self {
@@ -116,6 +118,10 @@ enum CiSupportError: Error, LocalizedError {
             return "No branch given and the current directory is not on a tracked branch. Pass --branch <name>."
         case .jobNotFound(let name, let pipelineId):
             return "No job named \"\(name)\" in pipeline #\(pipelineId)."
+        case .pipelineHasNoJobs(let pipelineId):
+            return "pipeline \(pipelineId) contains no jobs at all"
+        case .pipelineHasNoJobNamed(let name, let pipelineId):
+            return "pipeline \(pipelineId) contains no jobs with the name \(name)"
         }
     }
 }
