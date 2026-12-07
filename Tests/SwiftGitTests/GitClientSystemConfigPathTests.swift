@@ -38,13 +38,13 @@ struct GitClientSystemConfigPathTests {
 
         // A shell that says nothing has no home: the host's is not borrowed.
         let silent = Shell(environment: Environment(variables: [:], workingDirectory: "/"))
-        try await silent.withCurrent {
+        await silent.withCurrent {
             #expect(Libgit2Sandboxing.shared.homeIsUnset(for: nil))
             #expect(Libgit2Sandboxing.shared.home(for: nil) == "")
         }
         // An empty HOME is the root, not the host's home.
         let empty = Shell(environment: Environment(variables: ["HOME": ""], workingDirectory: "/"))
-        try await empty.withCurrent {
+        await empty.withCurrent {
             #expect(!Libgit2Sandboxing.shared.homeIsUnset(for: nil))
             #expect(Libgit2Sandboxing.shared.home(for: nil) == "")
         }
@@ -53,12 +53,12 @@ struct GitClientSystemConfigPathTests {
         setenv("XDG_CONFIG_HOME", "/custom/xdg", 1)
         let named = Shell(environment: Environment(
             variables: ["HOME": "/shell/home", "XDG_CONFIG_HOME": "/shell/xdg"], workingDirectory: "/"))
-        try await named.withCurrent {
+        await named.withCurrent {
             #expect(Libgit2Sandboxing.shared.home(for: nil) == "/shell/home")
             #expect(Libgit2Sandboxing.shared.xdgConfigHome(for: nil) == "/shell/xdg")
         }
         let homeOnly = Shell(environment: Environment(variables: ["HOME": "/shell/home"], workingDirectory: "/"))
-        try await homeOnly.withCurrent {
+        await homeOnly.withCurrent {
             // A shell with a home of its own doesn't get the host's XDG directory.
             #expect(Libgit2Sandboxing.shared.xdgConfigHome(for: nil) == "/shell/home/.config")
         }

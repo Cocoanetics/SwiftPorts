@@ -235,7 +235,7 @@ struct LocalStoreTests {
 
     @Test("an object ID under four characters has no path")
     func tooShortObjectID() async throws {
-        try await host.run {
+        await host.run {
             let store = LocalStore(gitStorageDirectory: tmpDir("LocalStoreShort"))
             await #expect(throws: LocalStoreError.tooShortObjectID("abc")) {
                 try await store.objectPath("abc")

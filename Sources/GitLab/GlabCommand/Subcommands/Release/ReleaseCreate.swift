@@ -105,9 +105,8 @@ struct ReleaseCreate: AsyncParsableCommand {
         let start = Date()
         Shell.print("• Creating or updating release repo=\(target.fullPath) tag=\(tagName)")
 
-        let release: Release
         do {
-            release = try await createOrUpdate(
+            _ = try await createOrUpdate(
                 client: client, project: project, tagPath: tagPath,
                 notes: resolvedNotes, noteProvided: noteProvided, ref: ref)
         } catch {

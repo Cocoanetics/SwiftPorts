@@ -2315,8 +2315,8 @@ struct GitCommandRemoteTests {
                      ["pull", "-q", "--no-rebase", "origin", "tag", "v1"],
                      ["pull", "-q", "--no-rebase", "origin", "tag", "v'1"]] {
             try systemGit(["reset", "-q", "--hard", start], in: clone)
-            try? systemGit(["tag", "-d", "v1"], in: clone)
-            try? systemGit(["tag", "-d", "v'1"], in: clone)
+            _ = try? systemGit(["tag", "-d", "v1"], in: clone)
+            _ = try? systemGit(["tag", "-d", "v'1"], in: clone)
             try await git(args, in: clone)
             #expect(try systemGit(["rev-parse", "HEAD"], in: clone) == tip, "\(args)")
         }
