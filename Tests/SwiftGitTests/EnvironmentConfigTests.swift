@@ -137,7 +137,7 @@ struct EnvironmentConfigTests {
                 var buffer = [CChar](repeating: 1, count: 1024)
                 for level in [GIT_CONFIG_LEVEL_GLOBAL, GIT_CONFIG_LEVEL_XDG, GIT_CONFIG_LEVEL_SYSTEM] {
                     #expect(swiftports_libgit2_get_search_path(Int32(level.rawValue), &buffer, buffer.count) == 0)
-                    #expect(String(cString: buffer).isEmpty, "level \(level)")
+                    #expect(String(nulTerminated: buffer).isEmpty, "level \(level)")
                 }
             }
         }
@@ -151,9 +151,9 @@ struct EnvironmentConfigTests {
                 let global = Int32(GIT_CONFIG_LEVEL_GLOBAL.rawValue)
                 let xdg = Int32(GIT_CONFIG_LEVEL_XDG.rawValue)
                 #expect(swiftports_libgit2_get_search_path(global, &buffer, buffer.count) == 0)
-                #expect(String(cString: buffer) == directory.path)
+                #expect(String(nulTerminated: buffer) == directory.path)
                 #expect(swiftports_libgit2_get_search_path(xdg, &buffer, buffer.count) == 0)
-                #expect(String(cString: buffer) == directory.path + "/.config/git")
+                #expect(String(nulTerminated: buffer) == directory.path + "/.config/git")
             }
         }
     }
