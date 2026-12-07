@@ -15,7 +15,7 @@ history, and one test runner.
 | `GitHub`       | —      | GitHub SDK: API client, Codable models, OAuth device flow, GraphQL. No ArgumentParser dependency. |
 | `GhCommand`    | `gh`   | The `gh` subcommand tree — built on top of `GitHub` + `ForgeKit`. SwiftBash extends `GhCommand` to register the whole tree as a Bash builtin. |
 | `GitLab`       | —      | GitLab SDK: REST API client (`X-Next-Page` pagination, Bearer auth, `gitlab.com` and self-hosted instances), Codable models, `RepositoryReference` with nested-subgroup support. No ArgumentParser dependency. |
-| `GlabCommand`  | `glab` | The `glab` subcommand tree — built on top of `GitLab` + `ForgeKit`. Today: `issue list / view / create / close / reopen / note / subscribe / unsubscribe / delete / board`, `mr list / view / create / update / close / reopen / merge / approve / unapprove / note / subscribe / unsubscribe / checkout / diff / delete`, `ci list / view / trace / status / retry / cancel / run / lint`, `repo {view,list,create,clone,fork,archive,unarchive,edit,delete}`, `release {list,view,create,delete,download}`, `tag {list,create,delete}`, `variable {list,set,unset}`, `label {list,create,delete}`, `api`, `auth {status,login,logout,token}`. Uses libgit2 via `SwiftGit.GitClient` (no shell-out). |
+| `GlabCommand`  | `glab` | The `glab` subcommand tree — built on top of `GitLab` + `ForgeKit`. Today: `issue list / view / create / close / reopen / note / subscribe / unsubscribe / delete / board`, `mr list / view / create / update / close / reopen / merge / approve / unapprove / note / subscribe / unsubscribe / checkout / diff / delete`, `ci list / view / trace / status / retry / cancel / trigger / run / lint`, `repo {view,list,create,clone,fork,archive,unarchive,edit,delete}`, `release {list,view,create,delete,download}`, `tag {list,create,delete}`, `variable {list,set,unset}`, `label {list,create,delete}`, `api`, `auth {status,login,logout,token}`. Uses libgit2 via `SwiftGit.GitClient` (no shell-out). |
 | `GlamKit`      | —      | Markdown → ANSI renderer compatible with `charmbracelet/glamour`'s stylesheet model. Built on `swift-markdown` (CommonMark + GFM). Honors `GLAMOUR_STYLE`, terminal capability (`TERM` / `COLORTERM` / `NO_COLOR`), and emits OSC 8 hyperlinks when supported. `gh` / `glab` use it to render PR / issue / release bodies. |
 | `GlamCommand`  | `glam` | `glamour(1)`-style CLI for piped Markdown — `glam README.md` or `cat README.md \| glam`. Honors `--style`, `--width`, and the same env-var resolution as the library. |
 | `SwiftGit`     | —      | In-process `GitClient` impl backed by libgit2 1.9.x (vendored from `ibrahimcetin/libgit2` SwiftPM package). Drop-in replacement for `ForgeKit`'s `ProcessGitClient` — no system `git` binary required. HTTPS auth via `CredentialProvider` callback. Named `SwiftGit` (not `Git`) so its build artifacts don't case-fold-collide with the lowercase `git` exec on macOS. |
@@ -283,7 +283,7 @@ subscribe / unsubscribe / delete / board {list / view / create /
 delete}), full `glab mr` (list / view
 / create / update / close / reopen / merge / approve / unapprove / note
 / subscribe / unsubscribe / checkout / diff / delete), `glab ci` (list
-/ view / trace / status / retry / cancel / run / lint), `glab repo`
+/ view / trace / status / retry / cancel / trigger / run / lint), `glab repo`
 (view / list / create / clone / fork / archive / unarchive / edit / delete),
 `glab release` (list / view / create / delete / download), `glab tag` (list /
 create / delete), `glab variable` (list / set / unset), `glab label`

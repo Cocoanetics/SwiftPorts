@@ -10,9 +10,10 @@ struct CiCommand: AsyncParsableCommand {
             CiTrace.self,
             CiStatus.self,
             CiRetry.self,
+            CiTrigger.self,
             CiCancel.self,
             CiRun.self,
-            CiLint.self,
+            CiLint.self
         ]
     )
 }
