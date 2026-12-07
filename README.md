@@ -74,7 +74,7 @@ without ever running `Process`.
 | `Bzip2Command`  | `bzip2` / `bunzip2` / `bzcat`| The three bzip2 personalities. |
 | `XzKit`         | —                            | Single-file xz / lzma2. Apple platforms back it with `Compression.framework`'s LZMA path so iOS / tvOS / watchOS / visionOS get real `.xz` support; Linux / Windows use system liblzma. |
 | `XzCommand`     | `xz` / `unxz` / `xzcat`      | The three xz personalities. |
-| `ZstdKit`       | —                            | Single-file Zstandard via libzstd's stream API (macOS / Linux / Windows). |
+| `ZstdKit`       | —                            | Single-file Zstandard via libzstd's stream API (macOS / Linux / Windows; macOS compiles `facebook/zstd` from source, Linux / Windows link the system libzstd). |
 | `ZstdCommand`   | `zstd` / `unzstd` / `zstdcat`| The three zstd personalities. |
 | `Lz4Kit`        | —                            | Single-file LZ4 frame format. Apple platforms use `Compression.framework`'s `LZ4_RAW` block coder; Linux / Windows use system liblz4. |
 | `Lz4Command`    | `lz4` / `unlz4` / `lz4cat`   | The three lz4 personalities. |

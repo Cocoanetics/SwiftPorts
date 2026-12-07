@@ -1,10 +1,15 @@
-// libbz2/liblzma/libzstd are not in the iOS / tvOS / watchOS / visionOS
-// SDK. Gate the whole module to platforms where the system library is
-// available; iOS support requires vendoring sources.
+// libzstd is not in any Apple SDK. macOS compiles facebook/zstd's
+// `libzstd` product from source (issue #320); Linux / Windows link the
+// system libzstd through the CZstd shim. Other platforms get an empty
+// module.
 #if os(macOS) || os(Linux) || os(Windows)
 
 import Foundation
+#if os(macOS)
+import libzstd
+#else
 import CZstd
+#endif
 import ShellKit
 
 /// Pure-Swift `zstd(1)` engine — single-file compression / decompression
