@@ -17,7 +17,7 @@ import Testing
         let env = Environment(
             variables: ProcessInfo.processInfo.environment,
             workingDirectory: root.path)
-        var shell = Shell(environment: env)
+        let shell = Shell(environment: env)
         shell.stdin = .string(input)
         let stdoutSink = OutputSink()
         let stderrSink = OutputSink()

@@ -128,7 +128,7 @@ import Testing
         var env = Environment()
         env.variables = ["XDG_CONFIG_HOME": "/custom/xdg"]
         let shell = Shell(environment: env, sandbox: sandbox)
-        try await shell.withCurrent {
+        await shell.withCurrent {
             #expect(ConfigFileStore.defaultPath.path
                     == "/custom/xdg/gh/config.yml")
             #expect(HostsFileStore.defaultPath.path
@@ -144,7 +144,7 @@ import Testing
         var env = Environment()
         env.variables = ["HOME": "/custom/home"]
         let shell = Shell(environment: env, sandbox: sandbox)
-        try await shell.withCurrent {
+        await shell.withCurrent {
             #expect(ConfigFileStore.defaultPath.path
                     == "/custom/home/.config/gh/config.yml")
             #expect(HostsFileStore.defaultPath.path
@@ -160,7 +160,7 @@ import Testing
         var env = Environment()
         env.variables = ["XDG_CONFIG_HOME": "/x", "HOME": "/h"]
         let shell = Shell(environment: env, sandbox: sandbox)
-        try await shell.withCurrent {
+        await shell.withCurrent {
             // XDG wins; HOME is ignored when XDG is set.
             #expect(ConfigFileStore.defaultPath.path == "/x/gh/config.yml")
             #expect(HostsFileStore.defaultPath.path == "/x/gh/hosts.yml")
@@ -174,7 +174,7 @@ import Testing
         // Empty env — neither XDG nor HOME supplied.
         let sandbox = Sandbox.rooted(at: temp)
         let shell = Shell(environment: Environment(), sandbox: sandbox)
-        try await shell.withCurrent {
+        await shell.withCurrent {
             // Falls through to Shell.homeDirectory (the rooted
             // sandbox places it at <root>/home).
             #expect(ConfigFileStore.defaultPath.path

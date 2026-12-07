@@ -61,7 +61,7 @@ struct SandboxSystemConfigPolicyTests {
     private func effectiveSystemSearchPath() -> String {
         var buffer = [CChar](repeating: 0, count: 4096)
         #expect(swiftports_libgit2_get_search_path(Int32(2), &buffer, buffer.count) == 0)
-        return String(cString: buffer)
+        return String(nulTerminated: buffer)
     }
 
     @Test func sandboxDisablesSystemConfigByDefault() async throws {

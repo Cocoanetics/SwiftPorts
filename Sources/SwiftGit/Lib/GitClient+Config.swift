@@ -400,7 +400,7 @@ extension GitClient {
         guard git_reference_normalize_name(&buffer, buffer.count, candidate, flags) == 0 else {
             return false
         }
-        return String(cString: buffer) == candidate
+        return String(nulTerminated: buffer) == candidate
     }
 
     /// A boolean config value as git reads one (`true`/`yes`/`on`, any

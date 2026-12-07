@@ -29,13 +29,13 @@ struct Libgit2SandboxingRestoreTests {
     private static func searchPath(_ level: git_config_level_t) -> String {
         var buffer = [CChar](repeating: 0, count: 65_536)
         #expect(swiftports_libgit2_get_search_path(Int32(level.rawValue), &buffer, buffer.count) == 0)
-        return String(cString: buffer)
+        return String(nulTerminated: buffer)
     }
 
     private static func homedir() -> String {
         var buffer = [CChar](repeating: 0, count: 65_536)
         #expect(swiftports_libgit2_get_homedir(&buffer, buffer.count) == 0)
-        return String(cString: buffer)
+        return String(nulTerminated: buffer)
     }
 
     /// libgit2's options now; call under the lock, or inside a run.

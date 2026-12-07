@@ -134,7 +134,7 @@ extension GitClient {
             #else
             let separator: Character = ":"
             #endif
-            if let directory = String(cString: buffer).split(separator: separator).first {
+            if let directory = String(nulTerminated: buffer).split(separator: separator).first {
                 return "\(directory)/gitconfig"
             }
         }

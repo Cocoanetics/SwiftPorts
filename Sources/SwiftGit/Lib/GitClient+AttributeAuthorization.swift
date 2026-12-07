@@ -103,7 +103,7 @@ extension GitClient {
         // the directory name. Libgit2 keeps that backslash in the path.
         var directories: [String] = []
         var current = ""
-        let searchPath = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        let searchPath = String(nulTerminated: buffer)
         for character in searchPath {
             if character == separator && current.last != "\\" {
                 if !current.isEmpty { directories.append(current) }
