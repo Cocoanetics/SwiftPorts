@@ -1,6 +1,6 @@
 import Foundation
 
-/// Only fixed diagnostics and numeric codes may reach public error payloads.
+/// Only fixed diagnostics, numeric codes/counts and the configured authority may reach public error payloads.
 /// In particular, do not wrap an arbitrary NSError (its userInfo can contain secrets).
 enum GenericPackageFailure: Error, LocalizedError {
     case invalidRoute
@@ -9,8 +9,6 @@ enum GenericPackageFailure: Error, LocalizedError {
     case authorizationDenied
     case invalidResponse
     case network(code: Int, upload: Bool)
-
-    static let safeURL = URL(string: "https://gitlab.invalid/api/v4/packages/generic")!
 
     var apiError: APIError { .transport(underlying: self) }
 
@@ -29,7 +27,20 @@ enum GenericPackageFailure: Error, LocalizedError {
         }
     }
 
-    static func http(_ status: Int) -> APIError {
+    static func http(_ status: Int, url: URL, uploadByteCount: Int?) -> APIError {
+        // The original route is validated before transfer. Never use a redirected
+        // storage URL, response text or any private path components here.
+        var safe = URLComponents()
+        safe.scheme = url.scheme
+        safe.host = url.host
+        safe.port = url.port
+        safe.path = "/api/v4/packages/generic"
+        guard let safeURL = safe.url else { return invalidRoute.apiError }
+        if status == 413, let uploadByteCount {
+            let message = "Generic-package request body (\(uploadByteCount) bytes) exceeded a size limit."
+                + " A reverse proxy body limit may be the cause."
+            return .http(status: status, message: message, url: safeURL)
+        }
         switch status {
         case 401: return .unauthenticated(url: safeURL)
         case 404: return .notFound(url: safeURL)

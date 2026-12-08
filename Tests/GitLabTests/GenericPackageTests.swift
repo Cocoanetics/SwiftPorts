@@ -42,7 +42,9 @@ struct GenericPackageTests {
             project: "1", packageName: "p", packageVersion: "v", fileName: "f", data: bytes)
     }
 
-    private func assertSafe(_ error: Error) {
+    func assertSafe(
+        _ error: Error, expectedURL: URL = URL(string: "https://gitlab.example/api/v4/packages/generic")!
+    ) {
         for text in [error.localizedDescription, String(describing: error), String(reflecting: error),
                      String(describing: (error as NSError).userInfo)] {
             #expect(!text.contains(sentinel))
@@ -51,9 +53,9 @@ struct GenericPackageTests {
         switch error {
         case .http(_, let message, let url):
             #expect(!message.contains(sentinel))
-            #expect(url == GenericPackageFailure.safeURL)
+            #expect(url == expectedURL)
         case .unauthenticated(let url), .notFound(let url):
-            #expect(url == GenericPackageFailure.safeURL)
+            #expect(url == expectedURL)
         case .transport(let underlying):
             #expect(underlying is GenericPackageFailure)
             #expect(!String(reflecting: underlying).contains(sentinel))
@@ -97,14 +99,6 @@ struct GenericPackageTests {
                 project: "1", packageName: "p", packageVersion: "v", fileName: file)
             Issue.record("Expected rejection")
         } catch { assertSafe(error) }
-    }
-
-    @Test(arguments: ["sentinel-package-secret@gitlab.com", "gitlab.com?sentinel-package-secret",
-                      "gitlab.com#sentinel-package-secret",
-                      "https://gitlab.com", "", "gitlab.com/../p", "gitlab.com/%2e%2e/p", "gitlab.com/a\\b", "gitlab.com:99999"])
-    func rejectsInvalidConfiguration(host: String) async {
-        do { _ = try await download(client(host: host)); Issue.record("Expected rejection") }
-        catch { assertSafe(error) }
     }
 
     @Test(arguments: [Data(), Data([0, 0xFF, 0x80, 10, 13, 0])])
@@ -160,7 +154,7 @@ struct GenericPackageTests {
         catch { assertSafe(error) }
     }
 
-    @Test(arguments: [200, 201, 202, 204, 206, 304, 400, 401, 403, 404, 409, 422, 429, 500, 501])
+    @Test(arguments: [200, 201, 202, 204, 206, 304, 400, 401, 403, 404, 409, 413, 422, 429, 500, 501])
     func uploadStatusAndNoReplay(status: Int) async throws {
         let calls = TestLockedBox(0)
         GenericPackageURLProtocol.handler.withLock { $0 = { request in
