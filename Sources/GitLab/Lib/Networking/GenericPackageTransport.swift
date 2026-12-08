@@ -80,7 +80,7 @@ final class GenericPackageTransport: Sendable {
                 } catch {
                     try Task.checkCancellation()
                     if let status = delegate.rejectedAuthenticationStatus {
-                        throw GenericPackageFailure.http(status)
+                        throw GenericPackageFailure.http(status, url: url, uploadByteCount: data?.count)
                     }
                     let nsError = error as NSError
                     let code = nsError.domain == NSURLErrorDomain ? nsError.code : 0
@@ -105,7 +105,7 @@ final class GenericPackageTransport: Sendable {
                     redirects += 1
                     continue
                 }
-                let safe = GenericPackageFailure.http(status)
+                let safe = GenericPackageFailure.http(status, url: url, uploadByteCount: data?.count)
                 guard !upload, GenericPackageRetryPolicy.transient(status: status) else { throw safe }
                 responseForRetry = http
                 failure = safe

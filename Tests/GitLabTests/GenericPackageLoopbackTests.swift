@@ -93,7 +93,9 @@ struct GenericPackageLoopbackTests {
             Issue.record("Expected authentication failure")
         } catch {
             #expect(!error.localizedDescription.contains("loopback-token"))
-            if case APIError.unauthenticated = error {} else {
+            if case APIError.unauthenticated(let url) = error {
+                #expect(url.absoluteString == server.url.absoluteString + "/api/v4/packages/generic")
+            } else {
                 Issue.record("Expected 401 mapping, received \(error)")
             }
         }
