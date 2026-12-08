@@ -79,9 +79,13 @@ struct GitCommandQuietOracleTests {
             for entry in GitInvocationOracle.Entry.allCases {
                 let normal = try await oracle.port(entry, ["init", target], in: oracle.root)
                 let quiet = try await oracle.port(entry, ["init", flag, target], in: oracle.root)
-                #expect(quiet == normal, "\(entry): quiet must preserve the initialization error")
+                // Foundation's Linux error description includes unordered NSError userInfo fields.
+                // Check the failure status and output channels across separate invocations.
+                #expect(quiet.status == normal.status, "\(entry): quiet must preserve the failure status")
+                #expect(quiet.stdout == normal.stdout)
                 #expect(quiet.status != 0)
                 #expect(quiet.stdout.isEmpty)
+                #expect(!normal.stderr.isEmpty)
                 #expect(!quiet.stderr.isEmpty)
             }
         }
