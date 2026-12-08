@@ -12,6 +12,10 @@ struct GitInit: AsyncParsableCommand {
     @Flag(name: .long, help: "Create a bare repository.")
     var bare: Bool = false
 
+    @Flag(name: [.customShort("q"), .customLong("quiet")],
+          help: "Suppress the initialization message.")
+    var quiet: Bool = false
+
     @Option(name: [.customShort("b"), .customLong("initial-branch")],
             help: "Override the initial branch name (default: `master` unless `init.defaultBranch` is set).")
     var initialBranch: String?
@@ -29,6 +33,8 @@ struct GitInit: AsyncParsableCommand {
         let client = SwiftGit.GitClient(workingDirectory: target)
         let dest = try await client.initRepository(
             bare: bare, initialBranch: initialBranch, reinit: true)
+        if quiet { return }
+
         // Real git prints the absolute .git directory path. We mirror
         // the style: "Initialized empty Git repository in /path/.git/".
         // `dest` is the resolved HOST path; fold it back to the

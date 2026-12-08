@@ -148,6 +148,13 @@ struct GitInvocationOracle {
 
     // MARK: Running
 
+    /// The explicit reference binary, independent of PATH (issue #328).
+    func reference(
+        _ arguments: [String], in directory: URL, environment extra: [String: String] = [:]
+    ) async throws -> Output {
+        try await process(URL(fileURLWithPath: "/usr/bin/git"), arguments, in: directory, environment: extra)
+    }
+
     /// System git.
     func system(
         _ arguments: [String], in directory: URL, environment extra: [String: String] = [:]
