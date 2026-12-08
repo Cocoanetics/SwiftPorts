@@ -23,9 +23,11 @@ jobs:
 
   build-macos:
     runs-on: xcode-27
-    # The full build, tests and SQLite traits rebuild exceed 25 minutes on
-    # hosted runners. Leave room for all three phases and runner variance.
-    timeout-minutes: 45
+    # Build (~10 min), link-portability release build (~9), tests (~21),
+    # LFS consumer (~4) and the SQLite traits rebuild (~3+) total about
+    # 50 minutes on hosted runners; 45 cancelled the traits step (#331).
+    # Leave room for runner variance.
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v6
       - name: Select Xcode 27.0 (Swift 6.4)
