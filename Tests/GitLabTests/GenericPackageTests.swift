@@ -322,7 +322,8 @@ struct GenericPackageTests {
                 calls.withLock { $0 += 1 }
                 throw NSError(domain: NSURLErrorDomain, code: code.rawValue,
                               userInfo: [NSLocalizedDescriptionKey: "sentinel-package-secret",
-                                         NSURLErrorFailingURLStringErrorKey: "https://sentinel-package-secret@host/?secret"])
+                                         NSURLErrorFailingURLErrorKey:
+                                            URL(string: "https://sentinel-package-secret@host/?secret")!])
             } }
             do {
                 _ = try await transport().transfer(url: url, data: upload ? binary : nil, credential: nil, secrets: [])
