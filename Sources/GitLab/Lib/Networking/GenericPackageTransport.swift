@@ -23,9 +23,9 @@ final class GenericPackageTransport: Sendable {
         isolated.urlCredentialStorage = nil
         isolated.urlCache = nil
         isolated.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Idle timeout only: like glab, a transfer has no total deadline beyond the
+        // caller's timeoutIntervalForResource, so large packages can take as long as they need.
         isolated.timeoutIntervalForRequest = min(30, max(0.001, isolated.timeoutIntervalForRequest))
-        isolated.timeoutIntervalForResource = min(
-            30, max(0.001, isolated.timeoutIntervalForResource))
         self.sessionConfiguration = isolated
         self.logger = logger
         self.retry = retry

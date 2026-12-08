@@ -13,6 +13,17 @@ struct GenericPackageLoopbackTests {
                                 retry: GenericPackageRetryPolicy(sleep: { _ in }))
     }
 
+    @Test func transferInheritsCallerResourceDeadline() {
+        // A 50 MB upload routinely outlasts 30 s; only the idle timeout is capped (#334).
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 120
+        let clean = GenericPackageTransport(configuration: config, logger: Logger(label: "package-loopback"))
+            .sessionConfiguration
+        #expect(clean.timeoutIntervalForRequest == 30)
+        #expect(clean.timeoutIntervalForResource == URLSessionConfiguration.ephemeral.timeoutIntervalForResource)
+        #expect(clean.timeoutIntervalForResource > 30)
+    }
+
     @Test(arguments: [301, 302, 303, 307, 308])
     func realUploadRedirectNeverReplays(status: Int) async throws {
         let seen = TestLockedBox<[String]>([])

@@ -287,7 +287,7 @@ struct GenericPackageTests {
         #expect(clean.urlCache == nil)
         #expect(!clean.httpShouldSetCookies)
         #expect(clean.timeoutIntervalForRequest == 2)
-        #expect(clean.timeoutIntervalForResource == 30)
+        #expect(clean.timeoutIntervalForResource == 50)
         GenericPackageURLProtocol.handler.withLock { $0 = { request in
             #expect(request.timeoutInterval == 2)
             for name in ["Authorization", "PRIVATE-TOKEN", "DEPLOY-TOKEN", "JOB-TOKEN", "Cookie", "Referer"] {
