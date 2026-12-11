@@ -113,7 +113,7 @@ struct BoundedRawResponseTests {
 /// is cancelled, so a test can tell how much a cancelled transfer received.
 /// A 3xx arrives as a plain response, as a session that follows no redirect
 /// itself receives it.
-final class StreamingURLProtocol: URLProtocol, @unchecked Sendable {
+final class StreamingURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) -> (Int, [String: String], [Data])
 
     private struct State {
@@ -152,15 +152,25 @@ final class StreamingURLProtocol: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                        headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        DispatchQueue.global().async { [self] in
+        let delivery = Delivery(loader: self)
+        DispatchQueue.global().async {
+            let loader = delivery.loader
             for chunk in chunks {
-                if stopped.withLock({ $0 }) { return }
-                client?.urlProtocol(self, didLoad: chunk)
+                if loader.stopped.withLock({ $0 }) { return }
+                loader.client?.urlProtocol(loader, didLoad: chunk)
                 Self.state.withLock { $0.delivered += 1 }
                 Thread.sleep(forTimeInterval: 0.002)
             }
-            if !stopped.withLock({ $0 }) { client?.urlProtocolDidFinishLoading(self) }
+            if !loader.stopped.withLock({ $0 }) { loader.client?.urlProtocolDidFinishLoading(loader) }
         }
+    }
+
+    /// `URLProtocol` is not `Sendable` (on swift-corelibs-foundation it is
+    /// explicitly unavailable), but delivering a body in chunks needs one
+    /// queue besides the loading thread. Only that queue calls the client
+    /// after `didReceive`, and `stopped` and the shared state are locked.
+    private struct Delivery: @unchecked Sendable {
+        let loader: StreamingURLProtocol
     }
 
     override func stopLoading() {
