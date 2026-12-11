@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import HTTPTypes
 import Testing
 @testable import GitLab
 
@@ -38,6 +39,15 @@ struct BoundedRawResponseTests {
             return limit == 256 * 1_024 && expected == length
         }
         #expect(StreamingURLProtocol.delivered < 64)
+    }
+
+    @Test func headResponseIsNotRefusedForTheGetBodyItAnnounces() async throws {
+        let api = client { _ in (200, ["Content-Length": "\(64 * 64 * 1_024)", "ETag": "abc"], []) }
+        let response = try await api.raw(method: .head, path: "projects/1/jobs/2/artifacts/big.log",
+                                         maxResponseBytes: 1_024)
+        #expect(response.status == 200)
+        #expect(response.body.isEmpty)
+        #expect(response.headerFields[.eTag] == "abc")
     }
 
     @Test func streamedBodyPastTheLimitIsCancelled() async throws {

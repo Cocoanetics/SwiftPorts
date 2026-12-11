@@ -106,7 +106,10 @@ final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @unchecke
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
         let http = response as? HTTPURLResponse
-        let announced = response.expectedContentLength >= 0 ? Int(response.expectedContentLength) : nil
+        // A HEAD response's Content-Length describes the GET body, not bytes
+        // this transfer receives; only what actually arrives counts there.
+        let head = dataTask.originalRequest?.httpMethod?.uppercased() == "HEAD"
+        let announced = !head && response.expectedContentLength >= 0 ? Int(response.expectedContentLength) : nil
         let refuse = lock.withLock {
             state.response = http
             guard Self.successful(http), let announced, announced > limit else { return false }
