@@ -5,28 +5,45 @@ import NIOHTTP1
 /// Completes once with the number of payload bytes flushed (or 0 if none).
 final class StreamingWriteFinish: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<Int, Never>?
-    private var stored: Int?
+    private var continuation: CheckedContinuation<Int, Error>?
+    private var result: Result<Int, Error>?
 
     func complete(_ value: Int) {
-        let pending: CheckedContinuation<Int, Never>? = lock.withLock {
-            guard stored == nil else { return nil }
-            stored = value
+        resume(with: .success(value))
+    }
+
+    func cancel() {
+        resume(with: .failure(CancellationError()))
+    }
+
+    private func resume(with outcome: Result<Int, Error>) {
+        let pending: CheckedContinuation<Int, Error>? = lock.withLock {
+            guard result == nil else { return nil }
+            result = outcome
             let continuation = self.continuation
             self.continuation = nil
             return continuation
         }
-        pending?.resume(returning: value)
+        pending?.resume(with: outcome)
     }
 
-    func value() async -> Int {
-        await withCheckedContinuation { continuation in
-            let early: Int? = lock.withLock {
-                if let stored { return stored }
-                self.continuation = continuation
-                return nil
+    func value() async throws -> Int {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let early: Result<Int, Error>? = lock.withLock {
+                    if let result { return result }
+                    if Task.isCancelled {
+                        let cancelled: Result<Int, Error> = .failure(CancellationError())
+                        result = cancelled
+                        return cancelled
+                    }
+                    self.continuation = continuation
+                    return nil
+                }
+                if let early { continuation.resume(with: early) }
             }
-            if let early { continuation.resume(returning: early) }
+        } onCancel: {
+            cancel()
         }
     }
 }

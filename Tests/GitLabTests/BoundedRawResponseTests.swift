@@ -69,19 +69,39 @@ struct BoundedRawResponseTests {
         let finished = StreamingWriteFinish()
         let server = try await GenericPackageLoopbackServer.startStreaming(
             chunks: chunks, pauseAfterBytes: limit + chunk.count, flushed: flushed, finished: finished)
-        await #expect {
-            _ = try await liveClient().raw(
-                method: .get,
-                path: server.url.appendingPathComponent("projects/1/jobs/2/artifacts/big.log").absoluteString,
-                maxResponseBytes: limit)
-        } throws: { error in
-            guard case APIError.responseTooLarge(_, let expected, _) = error else { return false }
-            return expected == nil
+        do {
+            do {
+                _ = try await liveClient().raw(
+                    method: .get,
+                    path: server.url.appendingPathComponent("projects/1/jobs/2/artifacts/big.log").absoluteString,
+                    maxResponseBytes: limit)
+                Issue.record("Expected APIError.responseTooLarge")
+            } catch APIError.responseTooLarge(_, let expected, _) {
+                #expect(expected == nil)
+                let sent = try await finished.value()
+                #expect(sent > limit)
+                #expect(sent < total)
+            }
+        } catch {
+            finished.complete(flushed.withLock { $0 })
+            await server.stop()
+            throw error
         }
-        let sent = await finished.value()
-        #expect(sent > limit)
-        #expect(sent < total)
+        finished.complete(flushed.withLock { $0 })
         await server.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func streamingWriteFinishUnblocksOnCancellation() async throws {
+        for wait in [false, true] {
+            let finished = StreamingWriteFinish()
+            let task = Task { try await finished.value() }
+            if wait { try await Task.sleep(for: .milliseconds(5)) }
+            task.cancel()
+            await #expect(throws: CancellationError.self) {
+                _ = try await task.value
+            }
+        }
     }
 
     @Test func withoutALimitTheWholeBodyIsBufferedAsBefore() async throws {
@@ -166,6 +186,57 @@ struct BoundedRawResponseTests {
         #expect(String(decoding: response.body, as: UTF8.self) == "{}")
     }
 
+    @Test(arguments: [302, 303])
+    func realPostRedirectToGetClearsBodyFramingHeaders(status: Int) async throws {
+        struct Captured {
+            let method: String
+            let uri: String
+            let body: Data
+            let contentType: String?
+            let contentLength: String?
+            let transferEncoding: String?
+            let trace: String?
+        }
+        let seen = TestLockedBox<[Captured]>([])
+        let server = try await GenericPackageLoopbackServer.start { head, body in
+            seen.withLock {
+                $0.append(Captured(
+                    method: head.method.rawValue,
+                    uri: head.uri,
+                    body: body,
+                    contentType: head.headers.first(name: "Content-Type"),
+                    contentLength: head.headers.first(name: "Content-Length"),
+                    transferEncoding: head.headers.first(name: "Transfer-Encoding"),
+                    trace: head.headers.first(name: "X-Trace")))
+            }
+            return head.uri.hasSuffix("/play")
+                ? (status, ["Location": "/api/v4/projects/1/jobs/2"], Data())
+                : (200, [:], Data("{}".utf8))
+        }
+        do {
+            let response = try await liveClient().raw(
+                method: .post,
+                path: server.url.appendingPathComponent("api/v4/projects/1/jobs/2/play").absoluteString,
+                body: Data("{}".utf8),
+                extraHeaders: [.contentLength: "2", HTTPField.Name("X-Trace")!: "1"],
+                maxResponseBytes: 1_024)
+            #expect(response.status == 200)
+            #expect(String(decoding: response.body, as: UTF8.self) == "{}")
+            let requests = seen.withLock { $0 }
+            #expect(requests.map(\.method) == ["POST", "GET"])
+            #expect(requests.last?.uri == "/api/v4/projects/1/jobs/2")
+            #expect(requests.last?.body.isEmpty == true)
+            #expect(requests.last?.contentType == nil)
+            #expect(requests.last?.contentLength == nil)
+            #expect(requests.last?.transferEncoding == nil)
+            #expect(requests.last?.trace == "1")
+        } catch {
+            await server.stop()
+            throw error
+        }
+        await server.stop()
+    }
+
     @Test func refusedAuthenticationChallengeStillMapsUnauthenticated() async throws {
         let server = try await GenericPackageLoopbackServer.start { _, _ in
             (401, ["WWW-Authenticate": "Basic realm=\"gitlab\""], Data())
@@ -180,20 +251,146 @@ struct BoundedRawResponseTests {
         await server.stop()
     }
 
+    @Test func authenticationChallengeClassificationPreservesNonHTTPAndProxyStatus() throws {
+        let url = try #require(URL(string: "https://gitlab.example.com/api/v4/projects/1"))
+        let http401 = try #require(HTTPURLResponse(
+            url: url, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: nil))
+        let http407 = try #require(HTTPURLResponse(
+            url: url, statusCode: 407, httpVersion: "HTTP/1.1", headerFields: nil))
+
+        #expect(BoundedResponseDelegate.rejectedAuthentication(
+            authenticationMethod: "NSURLAuthenticationMethodClientCertificate",
+            protocolName: "https", isProxy: false, failureResponse: nil) == nil)
+        #expect(BoundedResponseDelegate.rejectedAuthentication(
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic,
+            protocolName: nil, isProxy: true, failureResponse: http407) == .response(http407))
+        #expect(BoundedResponseDelegate.rejectedAuthentication(
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic,
+            protocolName: nil, isProxy: true, failureResponse: nil) == nil)
+        #expect(BoundedResponseDelegate.rejectedAuthentication(
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic,
+            protocolName: "https", isProxy: false, failureResponse: nil) == .status(401))
+        #expect(BoundedResponseDelegate.rejectedAuthentication(
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic,
+            protocolName: "https", isProxy: false, failureResponse: http401) == .response(http401))
+        #expect(BoundedResponseDelegate.rejectedAuthentication(
+            authenticationMethod: NSURLAuthenticationMethodDefault,
+            protocolName: "ftp", isProxy: false, failureResponse: nil) == nil)
+    }
+
+    #if !canImport(FoundationNetworking)
+    @Test func refusedNonHTTPAndProxyChallengesDoNotSynthesize401() async throws {
+        let url = try #require(URL(string: "https://gitlab.example.com/api/v4/projects/1"))
+        let clientCertSpace = URLProtectionSpace(
+            host: "gitlab.example.com", port: 443, protocol: NSURLProtectionSpaceHTTPS,
+            realm: nil, authenticationMethod: NSURLAuthenticationMethodClientCertificate)
+        let certAPI = challengeClient(
+            space: clientCertSpace, failureResponse: nil, error: URLError(.clientCertificateRequired))
+        await #expect {
+            _ = try await certAPI.raw(method: .get, path: "projects/1", maxResponseBytes: 1_024)
+        } throws: { error in
+            guard case APIError.transport = error else { return false }
+            return true
+        }
+
+        let proxySpace = URLProtectionSpace(
+            proxyHost: "proxy.example.com", port: 8080, type: NSURLProtectionSpaceHTTPProxy,
+            realm: "proxy", authenticationMethod: NSURLAuthenticationMethodHTTPBasic)
+        let proxy407 = try #require(HTTPURLResponse(
+            url: url, statusCode: 407, httpVersion: "HTTP/1.1",
+            headerFields: ["Proxy-Authenticate": "Basic realm=\"proxy\""]))
+        let proxy407API = challengeClient(
+            space: proxySpace, failureResponse: proxy407, error: URLError(.cancelled))
+        await #expect {
+            _ = try await proxy407API.raw(method: .get, path: "projects/1", maxResponseBytes: 1_024)
+        } throws: { error in
+            guard case APIError.http(let status, _, _) = error else { return false }
+            return status == 407
+        }
+
+        let proxyNoResponseAPI = challengeClient(
+            space: proxySpace, failureResponse: nil, error: URLError(.cancelled))
+        await #expect {
+            _ = try await proxyNoResponseAPI.raw(method: .get, path: "projects/1", maxResponseBytes: 1_024)
+        } throws: { error in
+            guard case APIError.transport = error else { return false }
+            return true
+        }
+
+        let originBasicSpace = URLProtectionSpace(
+            host: "gitlab.example.com", port: 443, protocol: NSURLProtectionSpaceHTTPS,
+            realm: "gitlab", authenticationMethod: NSURLAuthenticationMethodHTTPBasic)
+        let originBasicAPI = challengeClient(
+            space: originBasicSpace, failureResponse: nil, error: URLError(.cancelled))
+        await #expect {
+            _ = try await originBasicAPI.raw(method: .get, path: "projects/1", maxResponseBytes: 1_024)
+        } throws: { error in
+            guard case APIError.unauthenticated = error else { return false }
+            return true
+        }
+    }
+
+    private func challengeClient(
+        space: URLProtectionSpace, failureResponse: HTTPURLResponse?, error: URLError
+    ) -> APIClient {
+        ChallengeURLProtocol.reset(space: space, failureResponse: failureResponse, error: error)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChallengeURLProtocol.self]
+        return APIClient(
+            configuration: Configuration(host: "gitlab.example.com", token: "gl-secret"),
+            session: URLSession(configuration: configuration))
+    }
+    #endif
+
     @Test func redirectsFollowURLSessionMethodRules() async throws {
-        for (status, method, contentType) in [(303, "GET", nil), (302, "GET", nil),
-                                              (307, "POST", "application/json; charset=utf-8")] {
+        struct RedirectExpectation {
+            let status: Int
+            let method: String
+            let contentType: String?
+            let contentLength: String?
+            let contentEncoding: String?
+        }
+        let cases = [
+            RedirectExpectation(
+                status: 303, method: "GET", contentType: nil, contentLength: nil, contentEncoding: nil),
+            RedirectExpectation(
+                status: 302, method: "GET", contentType: nil, contentLength: nil, contentEncoding: nil),
+            RedirectExpectation(
+                status: 307, method: "POST", contentType: "application/json; charset=utf-8",
+                contentLength: "2", contentEncoding: "identity")
+        ]
+        for item in cases {
             let api = client { request in
                 request.url?.path.hasSuffix("/play") == true
-                    ? (status, ["Location": "/api/v4/projects/1/jobs/2"], [])
+                    ? (item.status, ["Location": "/api/v4/projects/1/jobs/2"], [])
                     : (200, [:], [Data("{}".utf8)])
             }
-            _ = try await api.raw(method: .post, path: "projects/1/jobs/2/play", body: Data("{}".utf8),
-                                  maxResponseBytes: 1_024)
+            _ = try await api.raw(
+                method: .post, path: "projects/1/jobs/2/play", body: Data("{}".utf8),
+                extraHeaders: [.contentLength: "2", .contentEncoding: "identity", .transferEncoding: "chunked"],
+                maxResponseBytes: 1_024)
             let seen = StreamingURLProtocol.requests
-            #expect(seen.map(\.method) == ["POST", method], "status \(status)")
-            #expect(seen.last?.contentType == contentType, "status \(status)")
+            #expect(seen.map(\.method) == ["POST", item.method], "status \(item.status)")
+            #expect(seen.last?.contentType == item.contentType, "status \(item.status)")
+            #expect(seen.last?.contentLength == item.contentLength, "status \(item.status)")
+            #expect(seen.last?.contentEncoding == item.contentEncoding, "status \(item.status)")
+            if item.method == "GET" {
+                #expect(seen.last?.transferEncoding == nil, "status \(item.status)")
+            }
         }
+
+        var request = HTTPRequest(method: .post, url: try #require(URL(string: "https://gitlab.example.com/play")))
+        request.headerFields[.contentType] = "application/json"
+        request.headerFields[.contentLength] = "2"
+        request.headerFields[.transferEncoding] = "chunked"
+        request.headerFields[.contentEncoding] = "gzip"
+        var body: Data? = Data("{}".utf8)
+        BoundedResponseTransport.clearBody(on: &request, body: &body)
+        #expect(body == nil)
+        #expect(request.headerFields[.contentType] == nil)
+        #expect(request.headerFields[.contentLength] == nil)
+        #expect(request.headerFields[.transferEncoding] == nil)
+        #expect(request.headerFields[.contentEncoding] == nil)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -242,6 +439,9 @@ final class StreamingURLProtocol: URLProtocol {
         let privateToken: String?
         let trace: String?
         let contentType: String?
+        let contentLength: String?
+        let contentEncoding: String?
+        let transferEncoding: String?
     }
 
     static var requests: [Seen] { state.withLock { $0.requests } }
@@ -257,7 +457,10 @@ final class StreamingURLProtocol: URLProtocol {
                 authorization: request.value(forHTTPHeaderField: "Authorization"),
                 privateToken: request.value(forHTTPHeaderField: "PRIVATE-TOKEN"),
                 trace: request.value(forHTTPHeaderField: "X-Trace"),
-                contentType: request.value(forHTTPHeaderField: "Content-Type")))
+                contentType: request.value(forHTTPHeaderField: "Content-Type"),
+                contentLength: request.value(forHTTPHeaderField: "Content-Length"),
+                contentEncoding: request.value(forHTTPHeaderField: "Content-Encoding"),
+                transferEncoding: request.value(forHTTPHeaderField: "Transfer-Encoding")))
             return state.handler
         }
         guard let handler, let url = request.url else {
@@ -293,3 +496,63 @@ final class StreamingURLProtocol: URLProtocol {
         stopped.withLock { $0 = true }
     }
 }
+
+#if !canImport(FoundationNetworking)
+/// Fires one configured `URLAuthenticationChallenge` so tests can verify how
+/// `BoundedResponseDelegate` handles client-certificate and proxy challenges.
+final class ChallengeURLProtocol: URLProtocol {
+    private struct Config: @unchecked Sendable {
+        var space: URLProtectionSpace?
+        var failureResponse: HTTPURLResponse?
+        var error: URLError = URLError(.cancelled)
+    }
+
+    private static let config = TestLockedBox(Config())
+
+    static func reset(space: URLProtectionSpace, failureResponse: HTTPURLResponse?, error: URLError) {
+        config.withLock {
+            $0 = Config(space: space, failureResponse: failureResponse, error: error)
+        }
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let current = Self.config.withLock { $0 }
+        guard let space = current.space else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        let sender = Sender(loader: self, error: current.error)
+        let challenge = URLAuthenticationChallenge(
+            protectionSpace: space, proposedCredential: nil, previousFailureCount: 0,
+            failureResponse: current.failureResponse, error: nil, sender: sender)
+        client?.urlProtocol(self, didReceive: challenge)
+    }
+
+    override func stopLoading() {}
+
+    private final class Sender: NSObject, URLAuthenticationChallengeSender, @unchecked Sendable {
+        private let loader: ChallengeURLProtocol
+        private let error: URLError
+
+        init(loader: ChallengeURLProtocol, error: URLError) {
+            self.loader = loader
+            self.error = error
+        }
+
+        func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {
+            loader.client?.urlProtocol(loader, didFailWithError: URLError(.userAuthenticationRequired))
+        }
+
+        func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {
+            loader.client?.urlProtocol(loader, didFailWithError: error)
+        }
+
+        func cancel(_ challenge: URLAuthenticationChallenge) {
+            loader.client?.urlProtocol(loader, didFailWithError: error)
+        }
+    }
+}
+#endif
