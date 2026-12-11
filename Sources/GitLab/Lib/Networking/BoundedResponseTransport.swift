@@ -48,9 +48,9 @@ struct BoundedResponseTransport: Sendable {
             guard let field = HTTPField.Name(name), request.headerFields[field] == nil else { continue }
             request.headerFields[field] = value
         }
-        // Header values that could identify the caller must not leak into a Location either.
-        let secrets = [token].compactMap { $0 } + request.headerFields
-            .filter { ![.accept, .userAgent, .contentType].contains($0.name) }.map(\.value)
+        // Restrict URL secret checks to credentials so a Content-Length or
+        // trace id that appears in the path cannot reject a valid hop.
+        let secrets = Self.secrets(token: token, headers: request.headerFields)
         var body = body
         var redirects = 0
         while true {
@@ -99,6 +99,22 @@ struct BoundedResponseTransport: Sendable {
             }
         }
     }
+
+    private static let credentialHeaders: Set<HTTPField.Name> = {
+        var names: Set<HTTPField.Name> = [.authorization, .cookie]
+        for raw in ["PRIVATE-TOKEN", "JOB-TOKEN", "DEPLOY-TOKEN"] {
+            if let name = HTTPField.Name(raw) { names.insert(name) }
+        }
+        return names
+    }()
+
+    private static func secrets(token: String?, headers: HTTPFields) -> [String] {
+        var values = [token].compactMap { $0 }.filter { !$0.isEmpty }
+        for field in headers where credentialHeaders.contains(field.name) && !field.value.isEmpty {
+            values.append(field.value)
+        }
+        return values
+    }
 }
 
 /// One request at a time; the transport awaits each before the next.
@@ -113,6 +129,9 @@ final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @unchecke
         var response: HTTPURLResponse?
         var tooLarge: Int??
         var errorBodyCut = false
+        /// HTTP status from a refused authentication challenge (401 + WWW-Authenticate).
+        var rejectedAuthenticationStatus: Int?
+        var url: URL?
         var completion: CheckedContinuation<Outcome, Error>?
         /// A task that completed before its continuation was stored, e.g.
         /// cancelled before it started.
@@ -128,7 +147,7 @@ final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @unchecke
     }
 
     func load(_ request: URLRequest, in session: URLSession) async throws -> Outcome {
-        lock.withLock { state = State() }
+        lock.withLock { state = State(url: request.url) }
         let task = session.dataTask(with: request)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -205,33 +224,61 @@ final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @unchecke
         _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        #if canImport(Security)
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        #endif
-        // No stored or challenge-driven credentials on any hop.
-        completionHandler(.cancelAuthenticationChallenge, nil)
+        refuse(challenge, status: (task.response as? HTTPURLResponse)?.statusCode, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        refuse(challenge, status: nil, completionHandler: completionHandler)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let (continuation, result): (CheckedContinuation<Outcome, Error>?, Result<Outcome, Error>) = lock.withLock {
-            let result: Result<Outcome, Error>
-            if let announced = state.tooLarge {
-                result = .success(.tooLarge(announced: announced))
-            } else if let response = state.response ?? task.response as? HTTPURLResponse,
-                      error == nil || state.errorBodyCut {
-                result = .success(.complete(response, state.body))
-            } else {
-                result = .failure(error ?? URLError(.badServerResponse))
-            }
+            let result = Self.outcome(state: state, task: task, error: error)
             let continuation = state.completion
             state.completion = nil
             if continuation == nil { state.finished = result }
             return (continuation, result)
         }
         continuation?.resume(with: result)
+    }
+
+    private func refuse(
+        _ challenge: URLAuthenticationChallenge, status: Int?,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        #if canImport(Security)
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        #endif
+        lock.withLock { state.rejectedAuthenticationStatus = status ?? 401 }
+        // No stored or challenge-driven credentials on any hop.
+        completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+
+    private static func outcome(
+        state: State, task: URLSessionTask, error: Error?
+    ) -> Result<Outcome, Error> {
+        if let announced = state.tooLarge {
+            return .success(.tooLarge(announced: announced))
+        }
+        let http = state.response ?? task.response as? HTTPURLResponse
+        if let http, error == nil || state.errorBodyCut || state.rejectedAuthenticationStatus != nil {
+            return .success(.complete(http, state.body))
+        }
+        if let status = state.rejectedAuthenticationStatus {
+            let url = http?.url ?? state.url ?? task.originalRequest?.url ?? task.currentRequest?.url
+            if let url, let synthesized = HTTPURLResponse(
+                url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil
+            ) {
+                return .success(.complete(synthesized, state.body))
+            }
+        }
+        return .failure(error ?? URLError(.badServerResponse))
     }
 
     private static func successful(_ response: HTTPURLResponse?) -> Bool {

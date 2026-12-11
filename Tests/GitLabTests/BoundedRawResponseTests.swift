@@ -23,6 +23,12 @@ struct BoundedRawResponseTests {
             session: URLSession(configuration: configuration))
     }
 
+    private func liveClient() -> APIClient {
+        APIClient(
+            configuration: Configuration(host: "gitlab.example.com", token: "gl-secret"),
+            session: URLSession(configuration: .ephemeral))
+    }
+
     @Test func bodyUnderTheLimitIsReturnedIntact() async throws {
         let api = client { _ in (200, ["Content-Type": "text/plain"], Array(repeating: Self.chunk, count: 3)) }
         let response = try await api.raw(method: .get, path: "projects/1/jobs/2/artifacts/a.log",
@@ -53,23 +59,45 @@ struct BoundedRawResponseTests {
         #expect(response.headerFields[.eTag] == "abc")
     }
 
-    @Test func streamedBodyPastTheLimitIsCancelled() async throws {
-        let api = client { _ in (200, [:], Array(repeating: Self.chunk, count: 64)) }
+    @Test(.timeLimit(.minutes(1)))
+    func streamedBodyPastTheLimitIsCancelled() async throws {
+        let chunk = Self.chunk
+        let chunks = Array(repeating: chunk, count: 64)
+        let total = 64 * chunk.count
+        let limit = 256 * 1_024
+        let flushed = TestLockedBox(0)
+        let finished = StreamingWriteFinish()
+        let server = try await GenericPackageLoopbackServer.startStreaming(
+            chunks: chunks, pauseAfterBytes: limit + chunk.count, flushed: flushed, finished: finished)
         await #expect {
-            _ = try await api.raw(method: .get, path: "projects/1/jobs/2/artifacts/big.log",
-                                  maxResponseBytes: 256 * 1_024)
+            _ = try await liveClient().raw(
+                method: .get,
+                path: server.url.appendingPathComponent("projects/1/jobs/2/artifacts/big.log").absoluteString,
+                maxResponseBytes: limit)
         } throws: { error in
             guard case APIError.responseTooLarge(_, let expected, _) = error else { return false }
             return expected == nil
         }
-        // Stopped soon after the fifth chunk instead of receiving all 64.
-        #expect(StreamingURLProtocol.delivered < 64)
+        let sent = await finished.value()
+        #expect(sent > limit)
+        #expect(sent < total)
+        await server.stop()
     }
 
     @Test func withoutALimitTheWholeBodyIsBufferedAsBefore() async throws {
-        let api = client { _ in (200, [:], Array(repeating: Self.chunk, count: 64)) }
-        let response = try await api.raw(method: .get, path: "projects/1/jobs/2/artifacts/big.log")
-        #expect(response.body.count == 64 * 64 * 1_024)
+        let body = Data(repeating: 0x61, count: 64 * 64 * 1_024)
+        let server = try await GenericPackageLoopbackServer.start { _, _ in (200, [:], body) }
+        do {
+            let response = try await liveClient().raw(
+                method: .get,
+                path: server.url.appendingPathComponent("projects/1/jobs/2/artifacts/big.log").absoluteString)
+            #expect(response.body.count == body.count)
+            #expect(response.body == body)
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
     }
 
     @Test func errorStatusesMapAsUsualWithTheirBodyCut() async throws {
@@ -122,6 +150,34 @@ struct BoundedRawResponseTests {
         #expect(seen.map(\.privateToken) == ["glpat-session", nil])
         #expect(seen.map(\.trace) == ["abc", nil])
         #expect(seen.map(\.authorization) == ["Bearer gl-secret", nil])
+    }
+
+    @Test func ordinaryHeaderValuesAreNotTreatedAsRedirectSecrets() async throws {
+        let api = client { request in
+            request.url?.path.hasSuffix("/play") == true
+                ? (302, ["Location": "/api/v4/projects/1/jobs/2"], [])
+                : (200, [:], [Data("{}".utf8)])
+        }
+        let response = try await api.raw(
+            method: .post, path: "projects/1/jobs/2/play", body: Data("{}".utf8),
+            extraHeaders: [.contentLength: "2", HTTPField.Name("X-Trace")!: "1"],
+            maxResponseBytes: 1_024)
+        #expect(response.status == 200)
+        #expect(String(decoding: response.body, as: UTF8.self) == "{}")
+    }
+
+    @Test func refusedAuthenticationChallengeStillMapsUnauthenticated() async throws {
+        let server = try await GenericPackageLoopbackServer.start { _, _ in
+            (401, ["WWW-Authenticate": "Basic realm=\"gitlab\""], Data())
+        }
+        await #expect {
+            _ = try await liveClient().raw(
+                method: .get, path: server.url.absoluteString, maxResponseBytes: 1_024)
+        } throws: { error in
+            guard case APIError.unauthenticated = error else { return false }
+            return true
+        }
+        await server.stop()
     }
 
     @Test func redirectsFollowURLSessionMethodRules() async throws {
