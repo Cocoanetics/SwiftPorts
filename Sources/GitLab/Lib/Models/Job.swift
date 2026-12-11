@@ -23,6 +23,8 @@ public struct Job: Codable, Sendable, Identifiable {
     public let pipeline: PipelineRef?
     public let runner: Runner?
     public let tagList: [String]?
+    public let artifacts: [JobArtifact]?
+    public let artifactsExpireAt: Date?
 }
 
 /// Compact pipeline reference embedded inside a job response.
