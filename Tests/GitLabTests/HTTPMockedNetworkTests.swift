@@ -15,7 +15,7 @@ final class TestLockedBox<T>: @unchecked Sendable {
     }
 }
 
-final class MockURLProtocol: URLProtocol, @unchecked Sendable {
+final class MockURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
     private static let state = TestLockedBox<Handler?>(nil)
 
@@ -24,8 +24,8 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         set { state.withLock { $0 = newValue } }
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         guard let handler = MockURLProtocol.handler else {
@@ -164,7 +164,7 @@ struct HTTPMockedNetworkTests {
                 httpVersion: "HTTP/1.1",
                 headerFields: [
                     "Content-Type": "application/json",
-                    "ETag": newEtag,
+                    "ETag": newEtag
                 ])!
             return (response, Data(#"{"id":1,"name":"cacheable"}"#.utf8))
         }
@@ -348,7 +348,7 @@ struct HTTPMockedNetworkTests {
                 headerFields: [
                     "Content-Type": "application/json",
                     "ETag": etag,
-                    "X-GitLab-Request-Id": "01HABCDE",
+                    "X-GitLab-Request-Id": "01HABCDE"
                 ])!
             return (response, Data("[]".utf8))
         }

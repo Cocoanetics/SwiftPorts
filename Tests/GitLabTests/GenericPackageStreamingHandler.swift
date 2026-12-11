@@ -32,7 +32,7 @@ final class StreamingWriteFinish: @unchecked Sendable {
 }
 
 /// Writes `chunks` with HTTP/1.1 chunked encoding and no Content-Length.
-final class GenericPackageStreamingHandler: ChannelInboundHandler, @unchecked Sendable {
+final class GenericPackageStreamingHandler: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
@@ -87,33 +87,23 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler, @unchecked Se
         finish()
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
-        timeout?.cancel()
-        finish()
-        context.close(promise: nil)
-    }
-
     private func writeNext() {
         guard let context else { finish(); return }
         context.eventLoop.preconditionInEventLoop()
         guard !stopped else { return }
         guard context.channel.isActive else { finish(); return }
+        let bound = NIOLoopBound(self, eventLoop: context.eventLoop)
         if index >= chunks.count {
-            let channel = context.channel
-            let loop = context.eventLoop
-            context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { [self] _ in
-                loop.execute {
-                    self.finish()
-                    channel.close(promise: nil)
-                }
+            context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
+                bound.value.finishAndClose()
             }
             return
         }
         let sent = flushed.withLock { $0 }
         if !paused, sent >= pauseAfterBytes {
             paused = true
-            timeout = context.eventLoop.scheduleTask(in: .seconds(5)) { [self] in
-                self.writeNext()
+            timeout = context.eventLoop.scheduleTask(in: .seconds(5)) {
+                bound.value.writeNext()
             }
             return
         }
@@ -121,18 +111,25 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler, @unchecked Se
         index += 1
         var buffer = context.channel.allocator.buffer(capacity: chunk.count)
         buffer.writeBytes(chunk)
-        let loop = context.eventLoop
-        context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(buffer)))).whenComplete { [self] result in
-            loop.execute {
-                switch result {
-                case .success:
-                    self.flushed.withLock { $0 += chunk.count }
-                    self.writeNext()
-                case .failure:
-                    self.finish()
-                }
-            }
+        let byteCount = chunk.count
+        context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(buffer)))).whenComplete { result in
+            bound.value.didFlush(result, byteCount: byteCount)
         }
+    }
+
+    private func didFlush(_ result: Result<Void, Error>, byteCount: Int) {
+        switch result {
+        case .success:
+            flushed.withLock { $0 += byteCount }
+            writeNext()
+        case .failure:
+            finish()
+        }
+    }
+
+    private func finishAndClose() {
+        finish()
+        context?.close(promise: nil)
     }
 
     private func finish() {

@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 /// Separate state from the REST mock so the two serialized suites can run independently.
-final class GenericPackageURLProtocol: URLProtocol, @unchecked Sendable {
+final class GenericPackageURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)?
     static let handler = TestLockedBox<Handler?>(nil)
     static let stopped = TestLockedBox<(@Sendable () -> Void)?>(nil)
