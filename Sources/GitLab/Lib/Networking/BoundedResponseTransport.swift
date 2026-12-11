@@ -12,12 +12,29 @@ import FoundationNetworking
 /// an error body is cut at the limit and mapped as usual.
 ///
 /// Inherits the injected session's configuration (protocol classes, timeouts,
-/// proxies), not its delegate. Redirects return here instead of being followed
-/// by Foundation, so every hop is authorized again, and a hop to another
-/// origin no longer carries the token.
+/// proxies), not its delegate, cookies, stored credentials or cache; its
+/// default headers move onto the first request. Redirects return here
+/// instead of being followed by Foundation, so every hop is authorized again,
+/// follows URLSession's method rules, and a hop to another origin carries
+/// only `Accept`, `User-Agent` and `Content-Type`.
 struct BoundedResponseTransport: Sendable {
     let sessionConfiguration: URLSessionConfiguration
+    let defaultHeaders: [String: String]
     static let maxRedirects = 5
+
+    init(sessionConfiguration configuration: URLSessionConfiguration) {
+        let isolated = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
+        defaultHeaders = (configuration.httpAdditionalHeaders ?? [:]).reduce(into: [:]) { headers, pair in
+            if let name = pair.key as? String, let value = pair.value as? String { headers[name] = value }
+        }
+        isolated.httpAdditionalHeaders = nil
+        isolated.httpCookieStorage = nil
+        isolated.httpShouldSetCookies = false
+        isolated.urlCredentialStorage = nil
+        isolated.urlCache = nil
+        isolated.requestCachePolicy = .reloadIgnoringLocalCacheData
+        sessionConfiguration = isolated
+    }
 
     func transfer(
         _ request: HTTPRequest, body: Data?, limit: Int, token: String?
@@ -27,6 +44,14 @@ struct BoundedResponseTransport: Sendable {
         defer { session.invalidateAndCancel() }
         guard var current = request.url else { throw URLError(.badURL) }
         var request = request
+        for (name, value) in defaultHeaders {
+            guard let field = HTTPField.Name(name), request.headerFields[field] == nil else { continue }
+            request.headerFields[field] = value
+        }
+        // Header values that could identify the caller must not leak into a Location either.
+        let secrets = [token].compactMap { $0 } + request.headerFields
+            .filter { ![.accept, .userAgent, .contentType].contains($0.name) }.map(\.value)
+        var body = body
         var redirects = 0
         while true {
             try Task.checkCancellation()
@@ -39,7 +64,7 @@ struct BoundedResponseTransport: Sendable {
                 throw APIError.responseTooLarge(limit: limit, expectedLength: announced, url: current)
             case .complete(let http, let data):
                 let status = http.statusCode
-                guard body == nil, [301, 302, 303, 307, 308].contains(status) else {
+                guard [301, 302, 303, 307, 308].contains(status) else {
                     guard let response = http.httpResponse else { throw URLError(.badServerResponse) }
                     return (data, response, current)
                 }
@@ -49,14 +74,24 @@ struct BoundedResponseTransport: Sendable {
                 let next: URL
                 do {
                     next = try GenericPackageRoute.redirect(
-                        http.value(forHTTPHeaderField: "Location"), from: current,
-                        secrets: [token].compactMap { $0 })
+                        http.value(forHTTPHeaderField: "Location"), from: current, secrets: secrets)
                 } catch {
                     throw APIError.http(status: status, message: "Redirect rejected.", url: current)
                 }
                 try await Shell.authorize(next)
                 if !GenericPackageRoute.sameOrigin(current, next) {
-                    request.headerFields[.authorization] = nil
+                    // Nothing that could identify the caller crosses origins.
+                    request.headerFields = HTTPFields(request.headerFields.filter {
+                        [.accept, .userAgent, .contentType].contains($0.name)
+                    })
+                }
+                // URLSession's rules: 303 (and 301/302 after a POST) continue
+                // as a GET without the body; 307/308 repeat method and body.
+                if request.method != .head,
+                   status == 303 || ([301, 302].contains(status) && request.method == .post) {
+                    request.method = .get
+                    request.headerFields[.contentType] = nil
+                    body = nil
                 }
                 request.url = next
                 current = next
@@ -79,6 +114,9 @@ final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @unchecke
         var tooLarge: Int??
         var errorBodyCut = false
         var completion: CheckedContinuation<Outcome, Error>?
+        /// A task that completed before its continuation was stored, e.g.
+        /// cancelled before it started.
+        var finished: Result<Outcome, Error>?
     }
 
     private let limit: Int
@@ -90,11 +128,24 @@ final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @unchecke
     }
 
     func load(_ request: URLRequest, in session: URLSession) async throws -> Outcome {
+        lock.withLock { state = State() }
         let task = session.dataTask(with: request)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.withLock { state = State(completion: continuation) }
-                task.resume()
+                // Cancellation may already have cancelled (and even completed)
+                // the task: answer from that instead of waiting for a task
+                // that will never call back.
+                let early: Result<Outcome, Error>? = lock.withLock {
+                    if let finished = state.finished { return finished }
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    state.completion = continuation
+                    return nil
+                }
+                if let early {
+                    continuation.resume(with: early)
+                } else {
+                    task.resume()
+                }
             }
         } onCancel: {
             task.cancel()
@@ -150,17 +201,35 @@ final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @unchecke
         completionHandler(nil)
     }
 
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        #if canImport(Security)
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        #endif
+        // No stored or challenge-driven credentials on any hop.
+        completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let (continuation, result): (CheckedContinuation<Outcome, Error>?, Result<Outcome, Error>) = lock.withLock {
-            defer { state.completion = nil }
+            let result: Result<Outcome, Error>
             if let announced = state.tooLarge {
-                return (state.completion, .success(.tooLarge(announced: announced)))
+                result = .success(.tooLarge(announced: announced))
+            } else if let response = state.response ?? task.response as? HTTPURLResponse,
+                      error == nil || state.errorBodyCut {
+                result = .success(.complete(response, state.body))
+            } else {
+                result = .failure(error ?? URLError(.badServerResponse))
             }
-            let response = state.response ?? task.response as? HTTPURLResponse
-            if let response, error == nil || state.errorBodyCut {
-                return (state.completion, .success(.complete(response, state.body)))
-            }
-            return (state.completion, .failure(error ?? URLError(.badServerResponse)))
+            let continuation = state.completion
+            state.completion = nil
+            if continuation == nil { state.finished = result }
+            return (continuation, result)
         }
         continuation?.resume(with: result)
     }

@@ -11,10 +11,13 @@ import Testing
 struct BoundedRawResponseTests {
     private static let chunk = Data(repeating: 0x61, count: 64 * 1_024)
 
-    private func client(_ handler: @escaping StreamingURLProtocol.Handler) -> APIClient {
+    private func client(
+        defaultHeaders: [String: String] = [:], _ handler: @escaping StreamingURLProtocol.Handler
+    ) -> APIClient {
         StreamingURLProtocol.reset(handler)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StreamingURLProtocol.self]
+        if !defaultHeaders.isEmpty { configuration.httpAdditionalHeaders = defaultHeaders }
         return APIClient(
             configuration: Configuration(host: "gitlab.example.com", token: "gl-secret"),
             session: URLSession(configuration: configuration))
@@ -103,9 +106,55 @@ struct BoundedRawResponseTests {
         let response = try await api.raw(method: .get, path: "projects/1/jobs/2/artifacts/a.log",
                                          maxResponseBytes: 1_024)
         #expect(String(decoding: response.body, as: UTF8.self) == "text")
-        let seen = StreamingURLProtocol.authorizations
+        let seen = StreamingURLProtocol.requests
         #expect(seen.map(\.host) == ["gitlab.example.com", "gitlab.example.com", "storage.example.net"])
         #expect(seen.map(\.authorization) == ["Bearer gl-secret", "Bearer gl-secret", nil])
+    }
+
+    @Test func sessionDefaultHeadersGoOnlyToTheSameOrigin() async throws {
+        let api = client(defaultHeaders: ["PRIVATE-TOKEN": "glpat-session", "X-Trace": "abc"]) { request in
+            request.url?.host == "gitlab.example.com"
+                ? (302, ["Location": "https://storage.example.net/b.log"], [])
+                : (200, [:], [Data("text".utf8)])
+        }
+        _ = try await api.raw(method: .get, path: "projects/1/jobs/2/artifacts/a.log", maxResponseBytes: 1_024)
+        let seen = StreamingURLProtocol.requests
+        #expect(seen.map(\.privateToken) == ["glpat-session", nil])
+        #expect(seen.map(\.trace) == ["abc", nil])
+        #expect(seen.map(\.authorization) == ["Bearer gl-secret", nil])
+    }
+
+    @Test func redirectsFollowURLSessionMethodRules() async throws {
+        for (status, method, contentType) in [(303, "GET", nil), (302, "GET", nil),
+                                              (307, "POST", "application/json; charset=utf-8")] {
+            let api = client { request in
+                request.url?.path.hasSuffix("/play") == true
+                    ? (status, ["Location": "/api/v4/projects/1/jobs/2"], [])
+                    : (200, [:], [Data("{}".utf8)])
+            }
+            _ = try await api.raw(method: .post, path: "projects/1/jobs/2/play", body: Data("{}".utf8),
+                                  maxResponseBytes: 1_024)
+            let seen = StreamingURLProtocol.requests
+            #expect(seen.map(\.method) == ["POST", method], "status \(status)")
+            #expect(seen.last?.contentType == contentType, "status \(status)")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancellationEndsTheRequestInsteadOfHanging() async throws {
+        let api = client { _ in (200, [:], Array(repeating: Self.chunk, count: 64)) }
+        for delay in [0, 1, 5] {
+            let task = Task {
+                try await api.raw(method: .get, path: "projects/1/jobs/2/artifacts/big.log",
+                                  maxResponseBytes: 64 * 64 * 1_024)
+            }
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            task.cancel()
+            guard case .failure = await task.result else {
+                Issue.record("a cancelled request after \(delay) ms returned a response")
+                continue
+            }
+        }
     }
 }
 
@@ -119,7 +168,7 @@ final class StreamingURLProtocol: URLProtocol {
     private struct State {
         var handler: Handler?
         var delivered = 0
-        var authorizations: [(host: String?, authorization: String?)] = []
+        var requests: [Seen] = []
     }
 
     private static let state = TestLockedBox(State())
@@ -130,9 +179,16 @@ final class StreamingURLProtocol: URLProtocol {
     }
 
     static var delivered: Int { state.withLock { $0.delivered } }
-    static var authorizations: [(host: String?, authorization: String?)] {
-        state.withLock { $0.authorizations }
+    struct Seen {
+        let host: String?
+        let method: String?
+        let authorization: String?
+        let privateToken: String?
+        let trace: String?
+        let contentType: String?
     }
+
+    static var requests: [Seen] { state.withLock { $0.requests } }
 
     override static func canInit(with request: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -140,8 +196,12 @@ final class StreamingURLProtocol: URLProtocol {
     override func startLoading() {
         let request = request
         let handler = Self.state.withLock { state in
-            state.authorizations.append(
-                (request.url?.host, request.value(forHTTPHeaderField: "Authorization")))
+            state.requests.append(Seen(
+                host: request.url?.host, method: request.httpMethod,
+                authorization: request.value(forHTTPHeaderField: "Authorization"),
+                privateToken: request.value(forHTTPHeaderField: "PRIVATE-TOKEN"),
+                trace: request.value(forHTTPHeaderField: "X-Trace"),
+                contentType: request.value(forHTTPHeaderField: "Content-Type")))
             return state.handler
         }
         guard let handler, let url = request.url else {
