@@ -60,6 +60,7 @@ struct GenericPackageTests {
             #expect(underlying is GenericPackageFailure)
             #expect(!String(reflecting: underlying).contains(sentinel))
         case .decoding: Issue.record("Package transfers must not decode response bodies")
+        case .responseTooLarge: Issue.record("Package transfers have no response limit")
         }
     }
 
