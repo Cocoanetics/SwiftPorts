@@ -17,6 +17,7 @@ public actor APIClient {
     private let session: URLSession
     private let logger: Logger
     let packageTransport: GenericPackageTransport
+    let boundedTransport: BoundedResponseTransport
 
     public init(
         configuration: Configuration = .live(),
@@ -38,6 +39,7 @@ public actor APIClient {
         self.logger = logger
         self.packageTransport = GenericPackageTransport(
             configuration: session.configuration, logger: logger, userAgent: configuration.userAgent)
+        self.boundedTransport = BoundedResponseTransport(sessionConfiguration: session.configuration)
     }
 
     private static func makeDefaultSession() -> URLSession {
@@ -147,16 +149,26 @@ public actor APIClient {
     /// when the endpoint isn't JSON (e.g. GitLab's job-trace
     /// `text/plain` stream) or when callers need response headers
     /// directly. Body decoding is the caller's responsibility.
+    ///
+    /// With `maxResponseBytes`, the body is streamed and never held past that
+    /// many bytes: a successful response announced or received beyond it is
+    /// cancelled with ``APIError/responseTooLarge(limit:expectedLength:url:)``,
+    /// and an error body is cut at it. Such a request inherits the session's
+    /// configuration but not its delegate; it authorizes every redirect hop
+    /// and drops the token on a hop to another origin. `nil` buffers the
+    /// whole body, as before.
     public func raw(
         method: HTTPRequest.Method,
         path: String,
         query: [URLQueryItem] = [],
         body: Data? = nil,
-        extraHeaders: HTTPFields = [:]
+        extraHeaders: HTTPFields = [:],
+        maxResponseBytes: Int? = nil
     ) async throws -> APIResponse {
         let url = makeURL(path: path, query: query)
         return try await perform(
-            method: method, url: url, body: body, extraHeaders: extraHeaders)
+            method: method, url: url, body: body, extraHeaders: extraHeaders,
+            maxResponseBytes: maxResponseBytes)
     }
 
     // MARK: URL building
@@ -183,7 +195,8 @@ public actor APIClient {
         method: HTTPRequest.Method,
         url: URL,
         body: Data?,
-        extraHeaders: HTTPFields = [:]
+        extraHeaders: HTTPFields = [:],
+        maxResponseBytes: Int? = nil
     ) async throws -> APIResponse {
         // Sandbox boundary: every REST call (typed get/send/delete,
         // raw, paginate) flows through here. ~50 GlabCommand subcommand
@@ -205,12 +218,18 @@ public actor APIClient {
         logger.debug("HTTP \(method.rawValue) \(url.absoluteString)")
 
         let (data, response): (Data, HTTPResponse)
+        var url = url
         do {
-            if let body {
+            if let maxResponseBytes {
+                (data, response, url) = try await boundedTransport.transfer(
+                    request, body: body, limit: maxResponseBytes, token: configuration.token)
+            } else if let body {
                 (data, response) = try await session.upload(for: request, from: body)
             } else {
                 (data, response) = try await session.data(for: request)
             }
+        } catch let error as APIError {
+            throw error
         } catch {
             throw APIError.transport(underlying: error)
         }

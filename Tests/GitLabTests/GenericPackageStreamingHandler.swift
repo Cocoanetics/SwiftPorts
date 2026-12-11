@@ -1,0 +1,159 @@
+import Foundation
+import NIOCore
+import NIOHTTP1
+
+/// Completes once with the number of payload bytes flushed (or 0 if none).
+final class StreamingWriteFinish: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Int, Error>?
+    private var result: Result<Int, Error>?
+
+    func complete(_ value: Int) {
+        resume(with: .success(value))
+    }
+
+    func cancel() {
+        resume(with: .failure(CancellationError()))
+    }
+
+    private func resume(with outcome: Result<Int, Error>) {
+        let pending: CheckedContinuation<Int, Error>? = lock.withLock {
+            guard result == nil else { return nil }
+            result = outcome
+            let continuation = self.continuation
+            self.continuation = nil
+            return continuation
+        }
+        pending?.resume(with: outcome)
+    }
+
+    func value() async throws -> Int {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let early: Result<Int, Error>? = lock.withLock {
+                    if let result { return result }
+                    if Task.isCancelled {
+                        let cancelled: Result<Int, Error> = .failure(CancellationError())
+                        result = cancelled
+                        return cancelled
+                    }
+                    self.continuation = continuation
+                    return nil
+                }
+                if let early { continuation.resume(with: early) }
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
+}
+
+/// Writes `chunks` with HTTP/1.1 chunked encoding and no Content-Length.
+final class GenericPackageStreamingHandler: ChannelInboundHandler {
+    typealias InboundIn = HTTPServerRequestPart
+    typealias OutboundOut = HTTPServerResponsePart
+
+    private let chunks: [Data]
+    private let pauseAfterBytes: Int
+    private let flushed: TestLockedBox<Int>
+    private let finished: StreamingWriteFinish
+    private var started = false
+    private var stopped = false
+    private var paused = false
+    private var index = 0
+    private var timeout: Scheduled<Void>?
+    private var context: ChannelHandlerContext?
+
+    init(
+        chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>, finished: StreamingWriteFinish
+    ) {
+        self.chunks = chunks
+        self.pauseAfterBytes = pauseAfterBytes
+        self.flushed = flushed
+        self.finished = finished
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.context = context
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        timeout?.cancel()
+        self.context = nil
+        finish()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        switch unwrapInboundIn(data) {
+        case .head, .body:
+            break
+        case .end:
+            guard !started else { return }
+            started = true
+            var headers = HTTPHeaders()
+            headers.replaceOrAdd(name: "Connection", value: "close")
+            context.write(
+                wrapOutboundOut(.head(HTTPResponseHead(version: .http1_1, status: .ok, headers: headers))),
+                promise: nil)
+            writeNext()
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        timeout?.cancel()
+        finish()
+    }
+
+    private func writeNext() {
+        guard let context else { finish(); return }
+        context.eventLoop.preconditionInEventLoop()
+        guard !stopped else { return }
+        guard context.channel.isActive else { finish(); return }
+        let bound = NIOLoopBound(self, eventLoop: context.eventLoop)
+        if index >= chunks.count {
+            context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
+                bound.value.finishAndClose()
+            }
+            return
+        }
+        let sent = flushed.withLock { $0 }
+        if !paused, sent >= pauseAfterBytes {
+            paused = true
+            timeout = context.eventLoop.scheduleTask(in: .seconds(5)) {
+                bound.value.writeNext()
+            }
+            return
+        }
+        let chunk = chunks[index]
+        index += 1
+        var buffer = context.channel.allocator.buffer(capacity: chunk.count)
+        buffer.writeBytes(chunk)
+        let byteCount = chunk.count
+        context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(buffer)))).whenComplete { result in
+            bound.value.didFlush(result, byteCount: byteCount)
+        }
+    }
+
+    private func didFlush(_ result: Result<Void, Error>, byteCount: Int) {
+        switch result {
+        case .success:
+            flushed.withLock { $0 += byteCount }
+            writeNext()
+        case .failure:
+            finish()
+        }
+    }
+
+    private func finishAndClose() {
+        finish()
+        context?.close(promise: nil)
+    }
+
+    private func finish() {
+        guard !stopped else { return }
+        stopped = true
+        timeout?.cancel()
+        timeout = nil
+        finished.complete(flushed.withLock { $0 })
+    }
+}

@@ -7,6 +7,9 @@ public enum APIError: Error, Sendable {
     case unauthenticated(url: URL)
     case notFound(url: URL)
     case decoding(underlying: Error, url: URL)
+    /// A successful response larger than the caller's `maxResponseBytes`;
+    /// `expectedLength` is the announced `Content-Length`, when there was one.
+    case responseTooLarge(limit: Int, expectedLength: Int?, url: URL)
 }
 
 extension APIError: LocalizedError {
@@ -23,6 +26,9 @@ extension APIError: LocalizedError {
             return "Not found: \(url.absoluteString)"
         case .decoding(let underlying, let url):
             return "Decode error from \(url.absoluteString): \(Self.describe(underlying))"
+        case .responseTooLarge(let limit, let expectedLength, let url):
+            let size = expectedLength.map { "\($0) bytes" } ?? "more"
+            return "Response of \(size) exceeds the \(limit)-byte limit — \(url.absoluteString)"
         }
     }
 
