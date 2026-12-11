@@ -76,7 +76,7 @@ final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @unchecke
     private struct State {
         var body = Data()
         var response: HTTPURLResponse?
-        var tooLarge: Int?? = nil
+        var tooLarge: Int??
         var errorBodyCut = false
         var completion: CheckedContinuation<Outcome, Error>?
     }
