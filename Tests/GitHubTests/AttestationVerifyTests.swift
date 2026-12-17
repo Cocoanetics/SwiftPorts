@@ -306,7 +306,8 @@ import Testing
         let sha256 = try await DigestedArtifact.digestLocalFile(path, algorithm: "sha256")
         #expect(sha256.digest == "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03")
         #expect(sha256.url == "file://\(path)")
-        let sha512 = try await DigestedArtifact.digestLocalFile("file://" + path, algorithm: "sha512")
+        let fileURL = URL(fileURLWithPath: path).absoluteString
+        let sha512 = try await DigestedArtifact.digestLocalFile(fileURL, algorithm: "sha512")
         #expect(sha512.digestWithAlgorithm.hasPrefix(
             "sha512:e7c22b994c59d9cf2b48e549b1e24666636045930d3da7c1acb299d1c3b7f931"))
     }

@@ -139,7 +139,11 @@ extension HTTPMockedNetworkTests {
                 logger: output.logger(tty: false), apiClient: { api }, directory: directory,
                 digest: AttestationFixtures.digest())
             #expect(status == nil)
+            #if os(Windows)
+            let name = "sha256-\(AttestationFixtures.postDigest).jsonl"
+            #else
             let name = "sha256:\(AttestationFixtures.postDigest).jsonl"
+            #endif
             #expect(output.out == """
                 Wrote attestations to file \(name).
                 Any previous content has been overwritten

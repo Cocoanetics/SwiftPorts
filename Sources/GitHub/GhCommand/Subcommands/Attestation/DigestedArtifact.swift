@@ -32,6 +32,11 @@ struct DigestedArtifact: Sendable, Equatable {
                 throw AttestationError("failed to parse reference URI: parse \"\(reference)\": invalid URI for request")
             }
             path = url.path
+            #if os(Windows)
+            // Windows paths use backslashes, without the URI's leading slash.
+            path = path.replacingOccurrences(of: "/", with: "\\")
+            if path.hasPrefix("\\") { path.removeFirst() }
+            #endif
         }
         path = GoPath.clean(path)
         let file = Shell.resolve(path)
