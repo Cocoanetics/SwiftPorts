@@ -32,8 +32,8 @@ import SwiftPortsTestSupport
             try? FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: url.path,
-                                           contents: Data(content.utf8))
+            #expect(FileManager.default.createFile(atPath: url.path,
+                                                   contents: Data(content.utf8)))
         }
         return root
     }
