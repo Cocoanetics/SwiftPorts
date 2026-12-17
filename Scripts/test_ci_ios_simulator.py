@@ -104,6 +104,7 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[build].kwargs["timeout"], 1500)
         self.assertEqual(run.call_args_list[test].kwargs["timeout"], 1500)
         self.assertEqual(run.call_args_list[test].kwargs["test_activity_timeout"], 300)
+        self.assertEqual(run.call_args_list[test].kwargs["test_launch_timeout"], 900)
         self.assertIn("platform=iOS Simulator,id=" + UDID, commands[test])
         self.assertEqual(run.call_args_list[shutdown].kwargs["timeout"], 60)
 
@@ -151,8 +152,8 @@ class SimulatorTests(unittest.TestCase):
                     self.assertEqual(ci.main(), 1)
             self.assertIn("::error::", output.getvalue())
             self.assertIn("20261119.0378.1", output.getvalue())
-            self.assertTrue(any(call.args[0] == "top" and call.kwargs == {"timeout": 30}
-                                for call in run.call_args_list))
+            self.assertEqual(sum(call.args[0] == "top" and call.kwargs == {"timeout": 30}
+                                 for call in run.call_args_list), 2)
             run.assert_any_call("xcrun", "simctl", "list", "runtimes", timeout=30)
             run.assert_any_call("xcodebuild", "-showsdks", timeout=30)
             run.assert_any_call("xcode-select", "-p", timeout=30)
@@ -305,6 +306,34 @@ class SimulatorTests(unittest.TestCase):
                 ci.wait_for_tests(process, ("xcodebuild",), 1500, 300)
             self.assertEqual(error.exception.timeout, 300)
             self.assertEqual(clock[0], 300)
+
+    def test_cold_boot_may_use_the_launch_allowance_before_the_first_test(self):
+        # Job 154750930198: nothing ran for five minutes after a cold boot (#344).
+        events = [(600, '◇ Test run started.\n'.encode()), (700, b"")]
+        with self.simulate_test_session(events) as (process, clock, _):
+            ci.wait_for_tests(process, ("xcodebuild",), 1500, 300, 900)
+            self.assertEqual(clock[0], 700)
+
+    def test_silent_cold_launch_fails_after_the_launch_allowance(self):
+        with self.simulate_test_session([]) as (process, clock, _):
+            with self.assertRaises(subprocess.TimeoutExpired) as error:
+                ci.wait_for_tests(process, ("xcodebuild",), 1500, 300, 900)
+            self.assertEqual(error.exception.timeout, 900)
+            self.assertEqual(clock[0], 900)
+
+    def test_stall_after_the_first_test_keeps_the_activity_timeout(self):
+        events = [(600, b"Test Case '-[Tests bridge]' started.\n")]
+        with self.simulate_test_session(events) as (process, clock, _):
+            with self.assertRaises(subprocess.TimeoutExpired) as error:
+                ci.wait_for_tests(process, ("xcodebuild",), 1500, 300, 900)
+            self.assertEqual(error.exception.timeout, 300)
+            self.assertEqual(clock[0], 900)
+
+    def test_silent_launch_reports_missing_test_activity(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, r"Timed out after 0\.1s without test activity"):
+                ci.run(sys.executable, "-c", "import time; time.sleep(30)", timeout=5,
+                       test_activity_timeout=0.05, test_launch_timeout=0.1)
 
     def test_xcode_diagnostics_do_not_extend_launch_timeout(self):
         events = [(100, b"Preparing test runner\n"), (250, b"Simulator diagnostics\n")]

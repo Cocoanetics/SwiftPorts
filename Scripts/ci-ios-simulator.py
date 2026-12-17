@@ -19,14 +19,17 @@ DESTINATION_DISCOVERY_TIMEOUT = 300
 PACKAGE_RESOLUTION_TIMEOUT = 1500
 TEST_SESSION_TIMEOUT = 1500
 TEST_ACTIVITY_TIMEOUT = 300
+# A cold first boot keeps the runner busy for minutes before the first test.
+TEST_LAUNCH_TIMEOUT = 900
 # How long a signalled command gets to exit and close its output.
 TERMINATION_TIMEOUT = 10
 
 
-def wait_for_tests(process, command, timeout, activity_timeout):
-    """Stream test output, bounding both inactivity and the complete session."""
+def wait_for_tests(process, command, timeout, activity_timeout, launch_timeout=None):
+    """Stream test output, bounding the launch, inactivity and the complete session."""
     deadline = time.monotonic() + timeout
-    activity_deadline = time.monotonic() + activity_timeout
+    activity_limit = launch_timeout or activity_timeout
+    activity_deadline = time.monotonic() + activity_limit
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     pending = ""
     # Swift Testing and XCTest progress, rather than generic Xcode diagnostics.
@@ -39,7 +42,7 @@ def wait_for_tests(process, command, timeout, activity_timeout):
             if now >= deadline:
                 raise subprocess.TimeoutExpired(command, timeout)
             if now >= activity_deadline:
-                raise subprocess.TimeoutExpired(command, activity_timeout)
+                raise subprocess.TimeoutExpired(command, activity_limit)
             if not selector.select(min(deadline, activity_deadline) - now):
                 continue
             chunk = os.read(process.stdout.fileno(), 65536)
@@ -49,13 +52,14 @@ def wait_for_tests(process, command, timeout, activity_timeout):
             lines = pending.split("\n")
             pending = lines.pop()
             if any(activity.search(line) for line in lines):
+                activity_limit = activity_timeout
                 activity_deadline = time.monotonic() + activity_timeout
             if not chunk:
                 # EOF can precede process exit; keep the remaining wait bounded.
                 try:
                     process.wait(timeout=max(0, min(deadline, activity_deadline) - time.monotonic()))
                 except subprocess.TimeoutExpired:
-                    limit = timeout if deadline <= activity_deadline else activity_timeout
+                    limit = timeout if deadline <= activity_deadline else activity_limit
                     raise subprocess.TimeoutExpired(command, limit)
                 return
 
@@ -93,7 +97,7 @@ def stop(process):
     return output
 
 
-def run(*command, timeout=120, capture=False, test_activity_timeout=None):
+def run(*command, timeout=120, capture=False, test_activity_timeout=None, test_launch_timeout=None):
     print("+ " + " ".join(command), flush=True)
     process = subprocess.Popen(
         command, start_new_session=True, text=True,
@@ -102,7 +106,7 @@ def run(*command, timeout=120, capture=False, test_activity_timeout=None):
     )
     try:
         if test_activity_timeout:
-            wait_for_tests(process, command, timeout, test_activity_timeout)
+            wait_for_tests(process, command, timeout, test_activity_timeout, test_launch_timeout)
             output = ""
         else:
             output, _ = process.communicate(timeout=timeout)
@@ -110,7 +114,8 @@ def run(*command, timeout=120, capture=False, test_activity_timeout=None):
         output = stop(process)
         if output:
             print(output, flush=True)
-        reason = " without test activity" if error.timeout == test_activity_timeout else ""
+        inactive = error.timeout in (test_activity_timeout, test_launch_timeout)
+        reason = " without test activity" if inactive else ""
         raise RuntimeError(f"Timed out after {error.timeout}s{reason}: {' '.join(command)}")
     finally:
         if process.stdout:
@@ -179,16 +184,18 @@ def test():
         raise RuntimeError(f"SDK {sdk} simulator {udid} is absent from eligible scheme destinations")
     destination = ("-destination", f"platform=iOS Simulator,id={udid}", "-destination-timeout", "60")
     run(*common, *destination, "build-for-testing", timeout=1500)
-    # On image 20261216.0451.1 the runner slowed to a crawl about nine minutes
-    # after the simulator booted (#344), so boot only for the test run. bootstatus
+    # A fresh device's first boot loads the runner for minutes: on image
+    # 20261216.0451.1 the load average neared 500, and resolving or building
+    # alongside it never finished (#344). Boot only for the test run. bootstatus
     # hangs indefinitely on some images even after boot exits successfully.
     run("xcrun", "simctl", "boot", udid, timeout=SIMULATOR_BOOT_TIMEOUT)
-    # This is also the readiness gate for a simulator still finishing its boot.
-    # Bound silent launch/stalls to five minutes, while active suites can run
-    # longer. Keep a separate overall cap even if tests continually make progress.
+    # This is also the readiness gate for the simulator finishing that boot, so
+    # the first test activity may take fifteen minutes. Afterwards, bound silent
+    # stalls to five minutes while active suites can run longer. Keep a separate
+    # overall cap even if tests continually make progress.
     run(*common, *destination, "-parallel-testing-enabled", "NO",
         "test-without-building", timeout=TEST_SESSION_TIMEOUT,
-        test_activity_timeout=TEST_ACTIVITY_TIMEOUT)
+        test_activity_timeout=TEST_ACTIVITY_TIMEOUT, test_launch_timeout=TEST_LAUNCH_TIMEOUT)
     # Leave the job's cleanup steps an idle runner. A failed run keeps the
     # simulator up, so the diagnostics see the load it causes.
     try:
@@ -207,6 +214,8 @@ def main():
         # Load, memory, swap and the busiest processes show what starves the runner.
         for command in (("top", "-l", "2", "-s", "1", "-n", "15", "-o", "cpu",
                          "-stats", "pid,ppid,command,cpu,mem,state,time"),
+                        ("top", "-l", "1", "-n", "15", "-o", "mem",
+                         "-stats", "pid,ppid,command,mem,cpu,state"),
                         ("xcrun", "simctl", "list", "runtimes"),
                         ("xcodebuild", "-showsdks"), ("xcode-select", "-p")):
             try:
