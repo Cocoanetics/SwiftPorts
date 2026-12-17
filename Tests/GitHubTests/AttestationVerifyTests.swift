@@ -1,13 +1,14 @@
 #if !os(Android)  // command tests depend on ArgumentParser
 import ArgumentParser
 import Foundation
+import ShellKit
 import SigstoreKit
 import Testing
 @testable import GhCommand
 
 /// `gh attestation verify` on Cocoanetics/Post v1.12.0's real attestation,
-/// offline: the recorded bundle via `--bundle`, the trusted roots bundled
-/// with SigstoreKit. Expected output is upstream gh 2.104.0's.
+/// offline: the recorded bundle via `--bundle`, the recorded trusted roots
+/// in place of TUF. Expected output is upstream gh 2.104.0's.
 @Suite struct AttestationVerifyTests {
     private struct Run {
         let status: ExitCode?
@@ -16,7 +17,7 @@ import Testing
 
     private func verify(
         _ arguments: [String], tty: Bool = true, digest: String = AttestationFixtures.postDigest,
-        trustedRoots: TrustedRootSource = BundledTrustedRoots()
+        trustedRoots: TrustedRootSource = RecordedTrustedRoots()
     ) async throws -> Run {
         let output = AttestationOutput()
         let command = try AttestationVerify.parse(arguments)
@@ -178,16 +179,22 @@ import Testing
             == "https://github.com/Cocoanetics/Post/.github/workflows/release-binaries.yml@refs/tags/v1.12.0\n")
     }
 
-    /// The bundled trusted roots verify it too when passed as a custom
-    /// trusted root (`trusted-root` output, one JSON document per line).
-    @Test func customTrustedRoot() async throws {
-        let bundle = try AttestationFixtures.bundleFile()
+    /// The trusted roots as `trusted-root` prints them: one JSON document
+    /// per line.
+    private func customTrustedRoots() throws -> Data {
         var roots = Data()
         for repository in [TUFRepository.publicGood, .gitHub] {
-            roots.append(try JSONCompact.compact(repository.bundledTrustedRoot()))
+            roots.append(try JSONCompact.compact(AttestationFixtures.trustedRootJSON(repository)))
             roots.append(Data("\n".utf8))
         }
-        let rootsFile = try AttestationFixtures.temporaryFile("trusted_root.jsonl", roots)
+        return roots
+    }
+
+    /// The recorded trusted roots verify it too when passed as a custom
+    /// trusted root.
+    @Test func customTrustedRoot() async throws {
+        let bundle = try AttestationFixtures.bundleFile()
+        let rootsFile = try AttestationFixtures.temporaryFile("trusted_root.jsonl", customTrustedRoots())
         struct NoTUF: TrustedRootSource {
             func trustedRoot(_ repository: TUFRepository) async throws -> TrustedRoot {
                 throw AttestationError("TUF must not be used with --custom-trusted-root")
@@ -198,6 +205,75 @@ import Testing
         ], trustedRoots: NoTUF())
         #expect(run.status == nil)
         #expect(run.output.err.contains("✓ Verification succeeded!"))
+    }
+
+    /// Relative `--bundle` and `--custom-trusted-root` paths resolve against
+    /// the shell's working directory, and neither file is read past the
+    /// shell's sandbox.
+    @Test func localFilesGoThroughTheShell() async throws {
+        let bundle = URL(fileURLWithPath: try AttestationFixtures.bundleFile()).resolvingSymlinksInPath()
+        let root = bundle.deletingLastPathComponent()
+        try customTrustedRoots().write(to: root.appendingPathComponent("trusted_root.jsonl"))
+        let outsideRoots = URL(fileURLWithPath: try AttestationFixtures.temporaryFile(
+            "trusted_root.jsonl", customTrustedRoots()))
+        let outsideBundle = outsideRoots.deletingLastPathComponent().appendingPathComponent(bundle.lastPathComponent)
+        try AttestationFixtures.bundleJSON().write(to: outsideBundle)
+        var environment = Environment()
+        environment.workingDirectory = root.path
+        let shell = Shell(environment: environment, sandbox: .rooted(at: root))
+        let artifact = ["post-1.12.0-macos.zip", "-R", "Cocoanetics/Post"]
+
+        let inside = try await shell.withCurrent {
+            try await verify(
+                artifact + ["--bundle", bundle.lastPathComponent, "--custom-trusted-root", "trusted_root.jsonl"],
+                tty: false)
+        }
+        #expect(inside.status == nil)
+        #expect(inside.output.err.isEmpty)
+
+        let deniedBundle = try await shell.withCurrent {
+            try await verify(artifact + ["--bundle", outsideBundle.path], tty: false)
+        }
+        #expect(deniedBundle.status == ExitCode(1))
+        #expect(deniedBundle.output.err == "\nError: file URL is outside sandbox root\n")
+
+        let deniedRoots = try await shell.withCurrent {
+            try await verify(
+                artifact + ["--bundle", bundle.lastPathComponent, "--custom-trusted-root", outsideRoots.path],
+                tty: false)
+        }
+        #expect(deniedRoots.status == ExitCode(1))
+        #expect(deniedRoots.output.err == "error creating Sigstore verifier: error creating custom verifiers: "
+            + "file URL is outside sandbox root\n")
+    }
+
+    /// When TUF can't deliver a trusted root, that verifier is left out as
+    /// in gh 2.104.0: nothing stands in for the repository's trusted root.
+    @Test func failsClosedWithoutTUF() async throws {
+        let bundle = URL(fileURLWithPath: try AttestationFixtures.bundleFile()).resolvingSymlinksInPath()
+        let root = bundle.deletingLastPathComponent()
+        var environment = Environment()
+        environment.workingDirectory = root.path
+        environment.variables["XDG_CACHE_HOME"] = root.appendingPathComponent("cache").path
+        // No allowed hosts: the sandbox refuses every TUF request.
+        let shell = Shell(environment: environment, sandbox: .rooted(at: root))
+
+        for repository in [TUFRepository.publicGood, .gitHub] {
+            let host = URL(string: repository.baseURL)?.host ?? ""
+            let error = await #expect(throws: AttestationError.self) {
+                try await shell.withCurrent { _ = try await TUFTrustedRootSource().trustedRoot(repository) }
+            }
+            #expect(error?.message == "failed to create TUF client: host '\(host)' is not in the sandbox allowlist")
+        }
+
+        let run = try await shell.withCurrent {
+            try await verify(
+                ["post-1.12.0-macos.zip", "-R", "Cocoanetics/Post", "--bundle", bundle.lastPathComponent],
+                tty: false, trustedRoots: TUFTrustedRootSource())
+        }
+        #expect(run.status == ExitCode(1))
+        #expect(run.output.err
+            == "error creating Sigstore verifier: no valid Sigstore verifiers could be initialized\n")
     }
 
     @Test func noPublicGoodRefusesPublicGoodBundles() async throws {
@@ -291,7 +367,7 @@ import Testing
         let status = try await AttestationVerify.parse(["nope.zip", "-R", "Cocoanetics/Post", "--bundle", bundle])
             .execute(
                 logger: output.logger(tty: true), apiClient: { throw AttestationError("offline") },
-                trustedRoots: BundledTrustedRoots(), localTimeZone: AttestationFixtures.utcPlusOne)
+                trustedRoots: RecordedTrustedRoots(), localTimeZone: AttestationFixtures.utcPlusOne)
         #expect(status == ExitCode(1))
         #expect(output.err.hasSuffix("""
             ✗ Loading digest for nope.zip failed

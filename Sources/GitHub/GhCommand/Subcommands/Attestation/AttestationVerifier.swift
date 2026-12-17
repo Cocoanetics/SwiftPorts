@@ -40,7 +40,7 @@ struct AttestationVerifier: Sendable {
         var verifier = AttestationVerifier(logger: logger, noPublicGood: noPublicGood)
         if !customTrustedRootPath.isEmpty {
             do {
-                verifier.custom = try customVerifiers(path: customTrustedRootPath, noPublicGood: noPublicGood)
+                verifier.custom = try await customVerifiers(path: customTrustedRootPath, noPublicGood: noPublicGood)
             } catch {
                 throw AttestationError("error creating custom verifiers: \(AttestationError.text(of: error))")
             }
@@ -70,12 +70,18 @@ struct AttestationVerifier: Sendable {
 
     /// `createCustomVerifiers`: each newline-terminated line of the file is
     /// a trusted root; its CAs' issuer organization decides the policy.
-    private static func customVerifiers(path: String, noPublicGood: Bool) throws -> [String: SigstoreVerifier] {
+    /// The path resolves against the shell's working directory and passes
+    /// its sandbox first.
+    private static func customVerifiers(
+        path: String, noPublicGood: Bool
+    ) async throws -> [String: SigstoreVerifier] {
+        let file = Shell.resolve(path)
+        try await Shell.authorize(file)
         let data: Data
         do {
-            data = try Data(contentsOf: URL(fileURLWithPath: path))
+            data = try Data(contentsOf: file)
         } catch {
-            throw AttestationError("unable to read file \(path): open \(path): \(GoPath.openError(path))")
+            throw AttestationError("unable to read file \(path): open \(path): \(GoPath.openError(file.path))")
         }
         var verifiers: [String: SigstoreVerifier] = [:]
         // `bufio.Reader.ReadBytes('\n')` loop: a last line without a

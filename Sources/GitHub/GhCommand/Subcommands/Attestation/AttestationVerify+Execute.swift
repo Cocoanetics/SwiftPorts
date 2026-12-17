@@ -257,7 +257,7 @@ extension AttestationVerify {
         let path = GoPath.clean(bundle)
         let attestations: [Attestation]
         do {
-            attestations = try Attestation.local(path: path)
+            attestations = try await Attestation.local(path: path)
         } catch {
             logger.println(logger.red("Loaded 0 attestations from \(path)"))
             throw error

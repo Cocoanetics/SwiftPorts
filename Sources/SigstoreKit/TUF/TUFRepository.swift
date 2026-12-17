@@ -1,14 +1,12 @@
 import Foundation
 
-/// A TUF repository that publishes Sigstore trusted roots, with the
-/// `root.json` trust anchor and the last `trusted_root.json` it delivered
-/// bundled as resources.
+/// A TUF repository that publishes Sigstore trusted roots, with its
+/// `root.json` trust anchor bundled as a resource.
 ///
 /// The anchors are the ones upstream embeds — sigstore-go v1.4.0's root
 /// for the Public Good instance and gh's root for GitHub's instance —
-/// so updates walk the same root rotations. The bundled trusted roots are
-/// the TUF targets at the time of packaging, verified through those
-/// anchors; they stand in when the repository cannot be reached.
+/// so updates walk the same root rotations. As upstream, the trusted roots
+/// themselves only ever come from the repository, through TUF.
 public struct TUFRepository: Sendable, Equatable {
     public let baseURL: String
     private let resourceName: String
@@ -35,11 +33,6 @@ public struct TUFRepository: Sendable, Equatable {
     /// The embedded `root.json`.
     public func embeddedRoot() throws -> Data {
         try resource(resourceName + ".root")
-    }
-
-    /// The bundled `trusted_root.json`.
-    public func bundledTrustedRoot() throws -> Data {
-        try resource(resourceName + ".trusted_root")
     }
 
     private func resource(_ name: String) throws -> Data {

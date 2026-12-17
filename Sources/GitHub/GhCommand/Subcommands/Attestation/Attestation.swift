@@ -1,4 +1,5 @@
 import Foundation
+import ShellKit
 import SigstoreKit
 
 /// gh's `api.Attestation`: one attestation from the API or a bundle file.
@@ -44,18 +45,21 @@ struct Attestation: Sendable {
     }
 
     /// `verification.GetLocalAttestations`: a `.json` file holds one
-    /// bundle, a `.jsonl` file a stream of them.
-    static func local(path: String) throws -> [Attestation] {
+    /// bundle, a `.jsonl` file a stream of them. The path resolves against
+    /// the shell's working directory and passes its sandbox first.
+    static func local(path: String) async throws -> [Attestation] {
         let ext = GoPath.ext(path)
         guard ext == ".json" || ext == ".jsonl" else {
             throw AttestationError("bundle file extension not supported, must be json or jsonl")
         }
+        let file = Shell.resolve(path)
+        try await Shell.authorize(file)
         let data: Data
         do {
-            data = try Data(contentsOf: URL(fileURLWithPath: path))
+            data = try Data(contentsOf: file)
         } catch {
             throw AttestationError(
-                "could not load content from file path \(path): open \(path): \(GoPath.openError(path))")
+                "could not load content from file path \(path): open \(path): \(GoPath.openError(file.path))")
         }
         do {
             if ext == ".json" {

@@ -53,7 +53,7 @@ extension HTTPMockedNetworkTests {
             let output = AttestationOutput()
             let api = client(output, tty: true)
             let status = try await AttestationVerify.parse(["post-1.12.0-macos.zip", "-R", "Cocoanetics/Post"]).execute(
-                logger: output.logger(tty: true), apiClient: { api }, trustedRoots: BundledTrustedRoots(),
+                logger: output.logger(tty: true), apiClient: { api }, trustedRoots: RecordedTrustedRoots(),
                 localTimeZone: AttestationFixtures.utcPlusOne, digest: AttestationFixtures.digest())
             #expect(status == nil)
             #expect(output.err.contains("Loaded 1 attestation from GitHub API\n"))
@@ -72,7 +72,7 @@ extension HTTPMockedNetworkTests {
             let status = try await AttestationVerify.parse(
                 ["post-1.12.0-macos.zip", "--owner", "Cocoanetics", "--format", "json"]
             ).execute(
-                logger: output.logger(tty: false), apiClient: { api }, trustedRoots: BundledTrustedRoots(),
+                logger: output.logger(tty: false), apiClient: { api }, trustedRoots: RecordedTrustedRoots(),
                 localTimeZone: AttestationFixtures.utcPlusOne, digest: AttestationFixtures.digest())
             // `--owner` asks `/orgs/Cocoanetics/…`, which the fake API answers too.
             #expect(status == nil)
@@ -88,7 +88,7 @@ extension HTTPMockedNetworkTests {
             let output = AttestationOutput()
             let api = client(output, tty: true)
             let status = try await AttestationVerify.parse(["post-altered.zip", "-R", "Cocoanetics/Post"]).execute(
-                logger: output.logger(tty: true), apiClient: { api }, trustedRoots: BundledTrustedRoots(),
+                logger: output.logger(tty: true), apiClient: { api }, trustedRoots: RecordedTrustedRoots(),
                 localTimeZone: AttestationFixtures.utcPlusOne,
                 digest: AttestationFixtures.digest(AttestationFixtures.alteredDigest))
             #expect(status == ExitCode(1))
@@ -160,7 +160,7 @@ extension HTTPMockedNetworkTests {
                 "post-1.12.0-macos.zip", "-R", "Cocoanetics/Post",
                 "--bundle", directory.appendingPathComponent(name).path
             ]).execute(
-                logger: verifyOutput.logger(tty: false), apiClient: { api }, trustedRoots: BundledTrustedRoots(),
+                logger: verifyOutput.logger(tty: false), apiClient: { api }, trustedRoots: RecordedTrustedRoots(),
                 localTimeZone: AttestationFixtures.utcPlusOne, digest: AttestationFixtures.digest())
             #expect(verified == nil)
         }

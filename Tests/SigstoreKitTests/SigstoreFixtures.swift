@@ -39,12 +39,23 @@ enum SigstoreFixtures {
         try SigstoreBundle(json: postBundleJSON())
     }
 
+    /// The `trusted_root.json` target each recorded TUF repository serves.
+    static func publicGoodTrustedRootJSON() throws -> Data {
+        try data("tuf/tuf-repo-cdn.sigstore.dev/targets/"
+            + "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66.trusted_root.json")
+    }
+
+    static func gitHubTrustedRootJSON() throws -> Data {
+        try data("tuf/tuf-repo.github.com/targets/"
+            + "4e8b69449ee442962b292ec1826d30d88b38790a2c4a2c9df4ca1bffdfbd1d61.trusted_root.json")
+    }
+
     static func publicGoodTrustedRoot() throws -> TrustedRoot {
-        try TrustedRoot(json: TUFRepository.publicGood.bundledTrustedRoot())
+        try TrustedRoot(json: publicGoodTrustedRootJSON())
     }
 
     static func gitHubTrustedRoot() throws -> TrustedRoot {
-        try TrustedRoot(json: TUFRepository.gitHub.bundledTrustedRoot())
+        try TrustedRoot(json: gitHubTrustedRootJSON())
     }
 
     /// The identity gh enforces for `-R Cocoanetics/Post`.

@@ -1179,7 +1179,7 @@ let package = Package(
             path: "Sources/SigstoreKit",
             resources: [
                 // TUF trust anchors (sigstore-go v1.4.0's and gh's embedded
-                // root.json) and the trusted roots they last delivered.
+                // root.json); the trusted roots come through TUF only.
                 // `.process` flattens them to the bundle root, like GlamKit.
                 .process("TrustedRootData")
             ]

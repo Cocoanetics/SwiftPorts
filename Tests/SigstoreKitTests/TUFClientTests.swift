@@ -42,7 +42,7 @@ import Testing
         let client = try await TUFClient.load(options: Self.options(
             .publicGood, host: "tuf-repo-cdn.sigstore.dev", cache: nil, validity: 0, requests: requests))
         let target = try await client.target("trusted_root.json")
-        #expect(target == (try TUFRepository.publicGood.bundledTrustedRoot()))
+        #expect(target == (try SigstoreFixtures.publicGoodTrustedRootJSON()))
         #expect(requests.all == [
             "https://tuf-repo-cdn.sigstore.dev/15.root.json",
             "https://tuf-repo-cdn.sigstore.dev/16.root.json",
@@ -60,7 +60,7 @@ import Testing
         let requests = Requests()
         let client = try await TUFClient.load(options: Self.options(
             .gitHub, host: "tuf-repo.github.com", cache: nil, validity: 0, requests: requests))
-        #expect(try await client.target("trusted_root.json") == (try TUFRepository.gitHub.bundledTrustedRoot()))
+        #expect(try await client.target("trusted_root.json") == (try SigstoreFixtures.gitHubTrustedRootJSON()))
         #expect(requests.all.filter { $0.hasSuffix(".root.json") }.count == 8)  // v4…v10, then a 404
         await #expect(throws: SigstoreError.self) { _ = try await client.target("missing.json") }
     }
@@ -110,7 +110,7 @@ import Testing
         let again = try await TUFClient.load(options: Self.options(
             .gitHub, host: "tuf-repo.github.com", cache: cache, validity: 1, requests: second))
         #expect(second.all.contains("https://tuf-repo.github.com/timestamp.json"))
-        #expect(try await again.target("trusted_root.json") == (try TUFRepository.gitHub.bundledTrustedRoot()))
+        #expect(try await again.target("trusted_root.json") == (try SigstoreFixtures.gitHubTrustedRootJSON()))
         #expect(!second.all.contains { $0.contains("/targets/") })
     }
 

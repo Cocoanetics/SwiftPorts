@@ -5,7 +5,8 @@ import SigstoreKit
 
 /// Shared fixtures for the `gh attestation` tests: Cocoanetics/Post
 /// v1.12.0's `post-1.12.0-macos.zip` attestation, recorded 2026-12-17,
-/// and upstream gh 2.104.0's output for it.
+/// the trusted roots TUF delivered then, and upstream gh 2.104.0's output
+/// for it.
 enum AttestationFixtures {
     static let postDigest = "0d96f2d479f721b3035759e5092c131b3568b67b7d442daedbb1b9f65b60e6f5"
     /// The digest of the zip with one byte changed.
@@ -18,6 +19,12 @@ enum AttestationFixtures {
 
     static func bundleJSON() throws -> Data {
         try FixtureLoader.data("attestation_bundle_post_v1_12_0")
+    }
+
+    /// The `trusted_root.json` `repository` delivered through TUF.
+    static func trustedRootJSON(_ repository: TUFRepository) throws -> Data {
+        try FixtureLoader.data(repository == .gitHub
+            ? "attestation_trusted_root_github" : "attestation_trusted_root_public_good")
     }
 
     static func snappyBundle() throws -> Data {
@@ -81,10 +88,10 @@ final class AttestationOutput: @unchecked Sendable {
     }
 }
 
-/// The trusted roots bundled with SigstoreKit, without touching TUF.
-struct BundledTrustedRoots: TrustedRootSource {
+/// The recorded trusted roots, without touching TUF.
+struct RecordedTrustedRoots: TrustedRootSource {
     func trustedRoot(_ repository: TUFRepository) async throws -> TrustedRoot {
-        try TrustedRoot(json: repository.bundledTrustedRoot())
+        try TrustedRoot(json: AttestationFixtures.trustedRootJSON(repository))
     }
 }
 

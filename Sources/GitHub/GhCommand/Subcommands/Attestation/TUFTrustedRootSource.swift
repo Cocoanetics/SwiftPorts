@@ -4,21 +4,24 @@ import SigstoreKit
 
 /// The live source: the repository's TUF `trusted_root.json`, refreshed at
 /// most daily into gh's cache (`<cache dir>/.sigstore/root`) as upstream
-/// does. When the repository can't be reached or doesn't verify, the
-/// trusted root bundled with this build stands in, so verification works
-/// offline.
+/// does. A TUF failure is the verifier's failure, as in gh's
+/// `newPublicGoodVerifier` / `newGitHubVerifier`: nothing stands in for
+/// the repository's trusted root.
 struct TUFTrustedRootSource: TrustedRootSource {
-    let logger: AttestationLogger
-
     func trustedRoot(_ repository: TUFRepository) async throws -> TrustedRoot {
+        let client: TUFClient
         do {
-            let client = try await TUFClient.load(options: Self.options(repository, cacheValidity: 1))
+            client = try await TUFClient.load(options: Self.options(repository, cacheValidity: 1))
+        } catch {
+            throw AttestationError("failed to create TUF client", error)
+        }
+        do {
             return try TrustedRoot(json: try await client.target("trusted_root.json"))
         } catch {
-            logger.verbosePrintf(
-                "Warning: failed to refresh the trusted root from \(repository.baseURL): "
-                    + "\(AttestationError.text(of: error)); using the bundled trusted root\n")
-            return try TrustedRoot(json: try repository.bundledTrustedRoot())
+            // `root.GetTrustedRoot` for the Public Good instance; the GitHub
+            // verifier reads the target without that context.
+            guard repository == .publicGood else { throw error }
+            throw AttestationError("failed to get trusted root", error)
         }
     }
 

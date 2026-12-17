@@ -24,7 +24,7 @@ struct AttestationLiveTests {
         ).execute(
             logger: logger,
             apiClient: { try await AttestationAPIClient.live(logger: logger, host: nil) },
-            trustedRoots: TUFTrustedRootSource(logger: logger),
+            trustedRoots: TUFTrustedRootSource(),
             localTimeZone: .current,
             digest: AttestationFixtures.digest())
         #expect(status == nil, "\(output.err)")

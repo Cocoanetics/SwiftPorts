@@ -129,7 +129,7 @@ struct AttestationVerify: AsyncParsableCommand {
         if let status = try await execute(
             logger: logger,
             apiClient: { try await AttestationAPIClient.live(logger: logger, host: hostname) },
-            trustedRoots: TUFTrustedRootSource(logger: logger),
+            trustedRoots: TUFTrustedRootSource(),
             localTimeZone: .current
         ) {
             throw status

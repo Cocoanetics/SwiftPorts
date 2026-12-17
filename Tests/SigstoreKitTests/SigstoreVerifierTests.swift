@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import SigstoreKit
 
-/// Post v1.12.0's real attestation, verified offline against the bundled
+/// Post v1.12.0's real attestation, verified offline against the recorded
 /// Sigstore Public Good trusted root with gh's Public Good policy.
 @Suite struct SigstoreVerifierTests {
     private func verifier() throws -> SigstoreVerifier {

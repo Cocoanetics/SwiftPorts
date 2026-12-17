@@ -127,14 +127,15 @@ no shell-out:
 **Trusted roots.** Without `--custom-trusted-root`, the Public Good and
 GitHub trusted roots come from their TUF repositories
 (`tuf-repo-cdn.sigstore.dev`, `tuf-repo.github.com`), starting from the same
-`root.json` anchors upstream embeds and cached for a day in gh's cache
-directory (`$XDG_CACHE_HOME/gh` or `~/.cache/gh`, under `.sigstore/root`),
-as upstream does. The current `trusted_root.json` of both repositories is
-also bundled (`Sources/SigstoreKit/TrustedRootData/`) and used when the
-repositories can't be reached, so verification works offline.
-`gh attestation trusted-root` always refreshes through TUF; refresh the
-bundled copies by replacing those files with its output's lines (or the
-TUF targets) when the roots rotate.
+`root.json` anchors upstream embeds (`Sources/SigstoreKit/TrustedRootData/`)
+and cached for a day in gh's cache directory (`$XDG_CACHE_HOME/gh` or
+`~/.cache/gh`, under `.sigstore/root`), as upstream does. Like upstream, the
+port bundles no trusted root to fall back on: when TUF fails (the repository
+can't be reached, or its metadata doesn't verify, rolls back or has
+expired), that instance's verifier is left out, and verification fails when
+neither is left. For offline verification, save the output of
+`gh attestation trusted-root` (which always refreshes through TUF) and pass
+it as `--custom-trusted-root`.
 
 Not ported yet: container images (`oci://…` artifacts and
 `--bundle-from-oci`), GHE.com tenancy hosts (refused with an error),
