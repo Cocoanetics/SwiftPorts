@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import ZipKit
 
 // Direct libarchive access for hand-rolled malicious zips.
@@ -11,7 +12,7 @@ import enum Archive.FileType
 
 @Suite struct ZipKitSecurityTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("zipkit-sec-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

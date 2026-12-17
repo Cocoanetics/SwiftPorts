@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ShellKit
 @testable import SwiftGit
 
@@ -193,7 +194,7 @@ struct GitClientDiffIndexTests {
 
     @Test("unborn HEAD is the empty tree, and a dirty file has a zero new id")
     func unbornHead() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("DiffIndexUnborn-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -222,7 +223,7 @@ struct GitClientDiffIndexTests {
     }
 
     private func makeRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("DiffIndexTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -505,7 +506,7 @@ struct GitClientDiffIndexRefreshTests {
 
     @Test("unborn HEAD refresh fills a clean add and keeps a same-size edit")
     func unbornHeadRefresh() async throws {
-        let origin = FileManager.default.temporaryDirectory
+        let origin = TestTemporaryDirectory.root
             .appendingPathComponent("DiffIndexRefreshUnborn-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: origin)
@@ -563,7 +564,7 @@ struct GitClientDiffIndexRefreshTests {
 
     /// Skip `maintenance.lock`. Git unlinks it while `copyItem` walks the tree.
     func copyRepo(_ source: URL, to dest: URL? = nil) throws -> URL {
-        let dest = dest ?? FileManager.default.temporaryDirectory
+        let dest = dest ?? TestTemporaryDirectory.root
             .appendingPathComponent("DiffIndexRefresh-\(UUID().uuidString)")
         let fm = FileManager.default
         try fm.createDirectory(at: dest, withIntermediateDirectories: true)
@@ -597,7 +598,7 @@ struct GitClientDiffIndexRefreshTests {
     }
 
     func makeRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("DiffIndexRefresh-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)

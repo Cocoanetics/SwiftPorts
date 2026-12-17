@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import GitLFSKit
 
 @Suite("Pointer")
@@ -100,7 +101,7 @@ struct PointerTests {
 
     @Test("a pointer file must be under 1024 bytes")
     func sizeCutoff() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Pointer-\(UUID().uuidString)")
+        let directory = TestTemporaryDirectory.root.appendingPathComponent("Pointer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 

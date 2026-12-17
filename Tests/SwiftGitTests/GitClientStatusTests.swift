@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ForgeKit
 @testable import SwiftGit
 
@@ -39,7 +40,7 @@ struct GitClientStatusTests {
     }
 
     private func makeRepoMixedState() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("StatusTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -76,7 +77,7 @@ struct GitClientStatusTests {
 
     @Test("clean tree: no entries, isClean true")
     func cleanTree() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("StatusTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -94,7 +95,7 @@ struct GitClientStatusTests {
 
     @Test("unborn HEAD: isUnborn=true, branchName still resolved")
     func unbornHead() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("StatusTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -145,7 +146,7 @@ struct GitClientStatusTests {
     @Test("conflicted entries surface as isConflicted")
     func conflictedEntry() async throws {
         // Build a real merge conflict via the CLI, then read status.
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("StatusTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

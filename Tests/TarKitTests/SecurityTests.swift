@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import TarKit
 
 // Direct libarchive access so we can mint tar entries with hostile
@@ -12,7 +13,7 @@ import enum Archive.FileType
 
 @Suite struct TarKitSecurityTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("tarkit-sec-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

@@ -4,6 +4,7 @@
 // can't reach a test.
 #if os(macOS) || os(Linux)
 import Foundation
+import SwiftPortsTestSupport
 
 struct LFSOracle: Sendable {
     /// The isolated configuration both the oracle and ours run under.
@@ -14,13 +15,13 @@ struct LFSOracle: Sendable {
 
     /// Whether `git lfs version` runs; the oracle suites are skipped otherwise.
     static let isAvailable: Bool = {
-        (try? LFSOracle().run(["lfs", "version"], in: FileManager.default.temporaryDirectory).status) == 0
+        (try? LFSOracle().run(["lfs", "version"], in: TestTemporaryDirectory.root).status) == 0
     }()
 
     /// Whether the exact reference release used by the raw env oracle runs.
     static let isVersion371Available: Bool = {
         guard let result = try? LFSOracle().run(
-            ["lfs", "version"], in: FileManager.default.temporaryDirectory), result.status == 0 else { return false }
+            ["lfs", "version"], in: TestTemporaryDirectory.root), result.status == 0 else { return false }
         let output = String(decoding: result.out, as: UTF8.self)
         return output.split(whereSeparator: { $0.isWhitespace }).first == "git-lfs/3.7.1"
     }()

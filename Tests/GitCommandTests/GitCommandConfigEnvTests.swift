@@ -6,6 +6,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ShellKit
 import SwiftGit
 @testable import GitCommand
@@ -188,7 +189,7 @@ struct GitCommandConfigEnvTests: ConfigTestHelpers {
     @Test("a sandbox reads a GIT_CONFIG_SYSTEM file only inside its root, or with the embedder's opt-in")
     func sandboxedSystemFile() async throws {
         let fixture = try makeRoot()
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigEnvOutside-\(UUID().uuidString)")
         defer {
             try? FileManager.default.removeItem(at: fixture.root)
@@ -215,7 +216,7 @@ struct GitCommandConfigEnvTests: ConfigTestHelpers {
     @Test("a sandbox refuses a GIT_CONFIG_GLOBAL file outside its root, /dev/null excepted")
     func sandboxedGlobalFile() async throws {
         let fixture = try makeRoot()
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigEnvOutside-\(UUID().uuidString)")
         defer {
             try? FileManager.default.removeItem(at: fixture.root)

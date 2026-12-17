@@ -1,6 +1,7 @@
 #if !os(Android)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ArgumentParser
 import ShellKit
 #if canImport(Darwin)
@@ -29,7 +30,7 @@ struct GitCommandLFSParsingTests {
     }
 
     @Test func environmentRepositorySelection() async {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = TestTemporaryDirectory.root.appendingPathComponent(UUID().uuidString)
         let outside = root.appendingPathComponent("outside")
         let repository = root.appendingPathComponent("repository")
         let shell = Shell(environment: Environment(variables: [

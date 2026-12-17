@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("GitClient.references")
@@ -81,7 +82,7 @@ struct GitClientReferencesTests {
     }
 
     private func makeRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("ReferencesTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)

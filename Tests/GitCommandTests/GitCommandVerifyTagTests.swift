@@ -4,6 +4,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ArgumentParser
 import ShellKit
 @testable import SwiftGit
@@ -39,7 +40,7 @@ struct GitCommandVerifyTagTests {
     }
 
     private func fakeGPG(stderr: String, status: [String], code: Int32 = 0) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("FakeGPG-\(UUID().uuidString)")
+        let dir = TestTemporaryDirectory.root.appendingPathComponent("FakeGPG-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let script = dir.appendingPathComponent("gpg")
         let lines = status.map { "echo '[GNUPG:] \($0)'" }.joined(separator: "\n")
@@ -67,7 +68,7 @@ struct GitCommandVerifyTagTests {
     /// and `two` each a commit ahead and signed tags `v1` and `v2` on
     /// them, a lightweight tag `light` and an unsigned annotated `ann`.
     private func makeRepo(program: URL?) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("VerifyCLI-\(UUID().uuidString)")
+        let dir = TestTemporaryDirectory.root.appendingPathComponent("VerifyCLI-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try systemGit(["init", "-q", "-b", "main"], in: dir)
         try systemGit(["config", "user.name", "Test"], in: dir)

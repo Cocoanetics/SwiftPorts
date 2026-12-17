@@ -4,6 +4,7 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 
 @testable import SSHKit
 
@@ -17,7 +18,7 @@ struct SSHClientSandboxTests {
     private static let sandboxOnlyKeyName = "id_sshkit_sandbox_only"
 
     private static func makeSandboxRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("SSHClientSandboxTests-\(UUID().uuidString)")
         let sshDirectory = root.appendingPathComponent("home/.ssh")
         try FileManager.default.createDirectory(at: sshDirectory, withIntermediateDirectories: true)

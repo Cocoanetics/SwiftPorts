@@ -7,6 +7,7 @@ import Foundation
 import ShellKit
 import SwiftPortsCommands
 import Testing
+import SwiftPortsTestSupport
 
 /// Anchors `Bundle(for:)` on the test bundle, whose directory also holds the
 /// products `swift build` built.
@@ -63,7 +64,7 @@ struct GitInvocationOracle {
     /// as git's working directory never has one), with a home whose global
     /// config is `globalConfig`.
     init(globalConfig config: String = "") throws {
-        let created = FileManager.default.temporaryDirectory
+        let created = TestTemporaryDirectory.root
             .appendingPathComponent("Invocation-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: created, withIntermediateDirectories: true)
         guard let physical = realpath(created.path, nil) else {

@@ -5,6 +5,7 @@ import Foundation
 import GitKit
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("config the environment asks for", .serialized)
@@ -15,7 +16,7 @@ struct EnvironmentConfigTests {
     /// or hides the `pointer` property this fails, instead of commands under
     /// GIT_CONFIG_COUNT quietly reading the wrong config.
     @Test func reachesGitKitsRepositoryHandle() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemporaryDirectory.root
             .appendingPathComponent("EnvironmentConfig-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let repository = try Repository.initialize(at: directory)
@@ -116,7 +117,7 @@ struct EnvironmentConfigTests {
     /// The overrides switch off the levels they replace and nothing more.
     @Test func overridesSwitchOffTheirLevels() async throws {
         Libgit2.ensureInitialized()
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemporaryDirectory.root
             .appendingPathComponent("EnvironmentConfigLevels-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -240,7 +241,7 @@ struct EnvironmentConfigTests {
 
     @Test("a run's config diagnostics are printed once each")
     func diagnosticsPrintedOnce() async throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemporaryDirectory.root
             .appendingPathComponent("EnvironmentConfigDiagnostics-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         _ = try Repository.initialize(at: directory)

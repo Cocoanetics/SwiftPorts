@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ForgeKit
 @testable import SwiftGit
 
@@ -40,7 +41,7 @@ struct GitClientLogTests {
     /// Build a repo with three sequential commits c1/c2/c3 each
     /// touching its own file `fN.txt`. Used by most tests.
     private func makeLinearRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("LogTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -183,7 +184,7 @@ struct GitClientLogTests {
 
     @Test("empty repo returns empty log without throwing")
     func emptyRepoNoCrash() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("LogEmpty-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -1,11 +1,12 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import GitHub
 
 @Suite struct ConfigFileTests {
     private func tempPath() -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemporaryDirectory.root
             .appendingPathComponent("swiftgh-config-\(UUID().uuidString).yml")
     }
 
@@ -53,7 +54,7 @@ import Testing
 
 @Suite struct HostsFileTests {
     private func tempPath() -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemporaryDirectory.root
             .appendingPathComponent("swiftgh-hosts-\(UUID().uuidString).yml")
     }
 
@@ -121,7 +122,7 @@ import Testing
     // HOME=/tmp/... to keep gh credentials out of the real user home.
 
     @Test func defaultPathHonorsXDGConfigHomeFromSandbox() async throws {
-        let temp = FileManager.default.temporaryDirectory
+        let temp = TestTemporaryDirectory.root
             .appendingPathComponent("xdg-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: temp) }
         let sandbox = Sandbox.rooted(at: temp)
@@ -137,7 +138,7 @@ import Testing
     }
 
     @Test func defaultPathHonorsHomeOverrideWhenXDGUnset() async throws {
-        let temp = FileManager.default.temporaryDirectory
+        let temp = TestTemporaryDirectory.root
             .appendingPathComponent("home-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: temp) }
         let sandbox = Sandbox.rooted(at: temp)
@@ -153,7 +154,7 @@ import Testing
     }
 
     @Test func defaultPathPrefersXDGOverHome() async throws {
-        let temp = FileManager.default.temporaryDirectory
+        let temp = TestTemporaryDirectory.root
             .appendingPathComponent("both-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: temp) }
         let sandbox = Sandbox.rooted(at: temp)
@@ -168,7 +169,7 @@ import Testing
     }
 
     @Test func defaultPathFallsBackToPlatformHomeWhenBothUnset() async throws {
-        let temp = FileManager.default.temporaryDirectory
+        let temp = TestTemporaryDirectory.root
             .appendingPathComponent("none-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: temp) }
         // Empty env — neither XDG nor HOME supplied.

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import ForgeKit
 
 struct BlockingBridgeTests {
@@ -124,7 +125,7 @@ struct BlockingBridgeTests {
 
     @Test("cancellation disposes a successful resource result before throwing", arguments: [false, true])
     func resourceOwnership(cancel: Bool) throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = TestTemporaryDirectory.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("temporary")

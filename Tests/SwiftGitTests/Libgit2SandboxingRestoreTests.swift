@@ -5,6 +5,7 @@ import Foundation
 import GitKit
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 /// `runIsolated` puts libgit2's process-global options back when it ends,
@@ -56,7 +57,7 @@ struct Libgit2SandboxingRestoreTests {
     }
 
     private static func temporaryDirectory(_ name: String) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemporaryDirectory.root
             .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
             .resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

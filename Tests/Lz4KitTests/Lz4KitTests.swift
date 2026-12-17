@@ -1,11 +1,12 @@
 #if canImport(Compression) || os(Linux) || os(Windows)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import Lz4Kit
 
 @Suite struct Lz4KitTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("lz4kit-test-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

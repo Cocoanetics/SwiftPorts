@@ -4,6 +4,7 @@ import Foundation
 import GitKit
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("sandbox system gitconfig policy", .serialized)
@@ -15,7 +16,7 @@ struct SandboxSystemConfigPolicyTests {
     private static let key = "sandboxpolicy.sentinel"
 
     private func makeFixture() throws -> Fixture {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("SandboxSystemPolicy-\(UUID().uuidString)")
             .resolvingSymlinksInPath()
         let repo = root.appendingPathComponent("repo"), home = root.appendingPathComponent("home")

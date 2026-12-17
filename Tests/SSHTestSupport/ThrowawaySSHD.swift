@@ -1,5 +1,6 @@
 #if os(macOS) || os(Linux)
 import Foundation
+import SwiftPortsTestSupport
 
 #if canImport(Darwin)
 import Darwin
@@ -41,7 +42,7 @@ public final class ThrowawaySSHD {
             return nil
         }
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemporaryDirectory.root
             .appendingPathComponent("throwaway-sshd-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 

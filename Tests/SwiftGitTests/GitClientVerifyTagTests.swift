@@ -4,6 +4,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ShellKit
 @testable import SwiftGit
 
@@ -36,7 +37,7 @@ struct GitClientVerifyTagTests {
     /// A stand-in for gpg printing `stderr` and `status` lines and
     /// exiting with `code`, in its own directory.
     private func fakeGPG(stderr: String, status: [String], code: Int32 = 0) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("FakeGPG-\(UUID().uuidString)")
+        let dir = TestTemporaryDirectory.root.appendingPathComponent("FakeGPG-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let script = dir.appendingPathComponent("gpg")
         let lines = status.map { "echo '[GNUPG:] \($0)'" }.joined(separator: "\n")
@@ -58,7 +59,7 @@ struct GitClientVerifyTagTests {
     /// tag `annotated`, and a tag object `signed` that carries an
     /// OpenPGP signature block (a verifier is what judges it).
     private func makeRepo(program: URL?) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("VerifyTag-\(UUID().uuidString)")
+        let dir = TestTemporaryDirectory.root.appendingPathComponent("VerifyTag-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try systemGit(["init", "-q", "-b", "main"], in: dir)
         try Data("x\n".utf8).write(to: dir.appendingPathComponent("a.txt"))
@@ -182,7 +183,7 @@ struct GitClientVerifyTagTests {
         let repo = try makeRepo(program: nil)
         defer { try? FileManager.default.removeItem(at: repo) }
         let client = SwiftGit.GitClient(workingDirectory: repo)
-        let plain = FileManager.default.temporaryDirectory.appendingPathComponent("NotExecutable-\(UUID().uuidString)")
+        let plain = TestTemporaryDirectory.root.appendingPathComponent("NotExecutable-\(UUID().uuidString)")
         try Data("#!/bin/sh\n".utf8).write(to: plain)
         defer { try? FileManager.default.removeItem(at: plain) }
         let cases: [(program: String, message: String)] = [

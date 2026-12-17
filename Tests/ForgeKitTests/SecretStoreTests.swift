@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import ForgeKit
 
 /// The behavioral contract every `SecretStore` backend must satisfy.
@@ -51,7 +52,7 @@ private func assertConforms(_ store: any SecretStore) async throws {
 
 @Suite struct FileSecretStoreTests {
     static func makeTempDir() -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemporaryDirectory.root
             .appendingPathComponent("swiftports-secrets-\(UUID().uuidString)", isDirectory: true)
     }
 

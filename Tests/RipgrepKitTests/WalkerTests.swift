@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import RipgrepKit
 
 @Suite struct WalkerTests {
@@ -21,7 +22,7 @@ import Testing
     }
 
     private func makeTree(_ tree: [String: String]) -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("rg-walker-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(at: root,
@@ -268,7 +269,7 @@ import Testing
         ])
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let globalFile = FileManager.default.temporaryDirectory
+        let globalFile = TestTemporaryDirectory.root
             .appendingPathComponent("rg-global-\(UUID().uuidString)")
         try Data("*.log\n".utf8).write(to: globalFile)
         defer { try? FileManager.default.removeItem(at: globalFile) }
@@ -289,7 +290,7 @@ import Testing
         ])
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let globalFile = FileManager.default.temporaryDirectory
+        let globalFile = TestTemporaryDirectory.root
             .appendingPathComponent("rg-global-\(UUID().uuidString)")
         try Data("*.log\n".utf8).write(to: globalFile)
         defer { try? FileManager.default.removeItem(at: globalFile) }

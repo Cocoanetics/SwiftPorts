@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import GitLFSKit
 
 struct HTTPContentTypeTests {
@@ -29,7 +30,7 @@ struct HTTPContentTypeTests {
 
     @Test("upload preflight preserves the 512-byte sniff and disabled detection", arguments: samples)
     func uploadPreflight(sample: (Data, String)) throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = TestTemporaryDirectory.root.appendingPathComponent(UUID().uuidString)
         try sample.0.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let object = LFSBatchObject(oid: String(repeating: "a", count: 64), size: Int64(sample.0.count))

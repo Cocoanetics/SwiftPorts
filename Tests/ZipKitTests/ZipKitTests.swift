@@ -1,10 +1,11 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import ZipKit
 
 @Suite struct ArchiveTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("zipkit-test-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

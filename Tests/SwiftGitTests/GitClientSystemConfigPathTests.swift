@@ -4,6 +4,7 @@ import Foundation
 import GitKit
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("where the system config lives", .serialized)
@@ -67,7 +68,7 @@ struct GitClientSystemConfigPathTests {
     /// The search path is a list: the file may be in a later directory.
     @Test func searchesEveryDirectory() throws {
         Libgit2.ensureInitialized()
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("SystemConfigPath-\(UUID().uuidString)")
         let first = root.appendingPathComponent("a"), second = root.appendingPathComponent("b")
         try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)

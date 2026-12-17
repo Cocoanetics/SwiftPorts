@@ -2,6 +2,7 @@
 import ArgumentParser
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import GitHub
 @testable import GhCommand
 
@@ -138,7 +139,7 @@ import Testing
           }
         }
         """#
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = TestTemporaryDirectory.root
             .appendingPathComponent("api-input-\(UUID().uuidString).json")
         try body.data(using: .utf8)!.write(to: tmp)
         defer { try? FileManager.default.removeItem(at: tmp) }

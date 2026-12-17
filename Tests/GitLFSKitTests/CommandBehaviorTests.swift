@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ShellKit
 import SwiftGit
 @testable import GitLFSKit
@@ -159,7 +160,7 @@ struct CommandBehaviorTests {
         defer { try? FileManager.default.removeItem(at: host.root) }
         let root = host.root.appendingPathComponent("IncludeRoot")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("LFSInclude-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outside) }

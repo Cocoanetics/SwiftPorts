@@ -1,12 +1,13 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("GitClient.worktree")
 struct GitClientWorktreeTests {
 
     private func tmpDir(_ prefix: String) -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemporaryDirectory.root
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 

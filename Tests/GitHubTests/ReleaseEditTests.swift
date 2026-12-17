@@ -6,6 +6,7 @@ import FoundationNetworking
 #endif
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import GitHub
 @testable import GhCommand
 
@@ -473,7 +474,7 @@ extension HTTPMockedNetworkTests {
         }
 
         private static func tempDir() throws -> URL {
-            let url = FileManager.default.temporaryDirectory
+            let url = TestTemporaryDirectory.root
                 .appendingPathComponent("release-edit-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             return url.resolvingSymlinksInPath()

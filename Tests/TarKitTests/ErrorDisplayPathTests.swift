@@ -1,6 +1,7 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import TarKit
 
 /// Error messages carry resolved (host) URLs as payload; their
@@ -10,7 +11,7 @@ import Testing
 @Suite struct TarKitErrorDisplayPathTests {
 
     @Test func descriptionsFoldHostPathsUnderPathMapping() throws {
-        let host = FileManager.default.temporaryDirectory
+        let host = TestTemporaryDirectory.root
             .appendingPathComponent("tarkit-err-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(

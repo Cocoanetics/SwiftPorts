@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking
 import GitLFSTestSupport
 import Testing
+import SwiftPortsTestSupport
 import WinSDK
 @testable import GitLFSKit
 
@@ -11,7 +12,7 @@ struct LFSCurlUploadTests {
     @Test("native file readers keep independent offsets and allow shared writes and deletion")
     func fileReaders() throws {
         let bytes = Data((0..<1_000_000).map { UInt8($0 / (64 * 1024)) })
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LFS reader é \(UUID().uuidString)")
+        let url = TestTemporaryDirectory.root.appendingPathComponent("LFS reader é \(UUID().uuidString)")
         try bytes.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let first = try LFSCurlFile(url: url)
@@ -51,7 +52,7 @@ struct LFSCurlUploadTests {
     @Test("concurrent file uploads open independent bounded readers", arguments: [0, 1_000_000])
     func concurrentFileUploads(size: Int) async throws {
         let bytes = Data(repeating: 0x61, count: size)
-        let file = FileManager.default.temporaryDirectory
+        let file = TestTemporaryDirectory.root
             .appendingPathComponent("LFS upload é \(UUID().uuidString)")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -97,7 +98,7 @@ struct LFSCurlUploadTests {
     func redirectRewind(kind: String) async throws {
         let bytes = Data(repeating: 0x62, count: 200_000)
         let oid = LFSServerRepository.oid(bytes)
-        let file = FileManager.default.temporaryDirectory
+        let file = TestTemporaryDirectory.root
             .appendingPathComponent("LFS rewind \(UUID().uuidString)")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }

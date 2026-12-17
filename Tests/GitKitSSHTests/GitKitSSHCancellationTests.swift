@@ -7,6 +7,7 @@ import ForgeKit
 import GitKit
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import GitKitSSH
 @testable import SwiftGit
 
@@ -105,7 +106,7 @@ private struct PushFixture: Sendable {
     let shell: Shell
 
     static func newRoot() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("GitKitSSHCancellation-\(UUID().uuidString)")
+        TestTemporaryDirectory.root.appendingPathComponent("GitKitSSHCancellation-\(UUID().uuidString)")
     }
 
     static func make(remote: String, root: URL = newRoot()) async throws -> PushFixture {

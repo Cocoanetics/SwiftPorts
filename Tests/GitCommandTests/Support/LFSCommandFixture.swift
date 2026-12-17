@@ -3,6 +3,7 @@ import Foundation
 import ShellKit
 import ShellCommandKit
 import Testing
+import SwiftPortsTestSupport
 import GitCommand
 
 /// Twin repositories and isolated host config; all subprocesses here are test oracles only.
@@ -48,7 +49,7 @@ struct LFSCommandFixture {
     }
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("LFSCommand-\(UUID().uuidString)")
+        root = TestTemporaryDirectory.root.appendingPathComponent("LFSCommand-\(UUID().uuidString)")
             .resolvingSymlinksInPath()
         ours = root.appendingPathComponent("ours")
         theirs = root.appendingPathComponent("theirs")

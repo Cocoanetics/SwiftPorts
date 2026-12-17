@@ -3,6 +3,7 @@ import Foundation
 import ShellKit
 import SSHKit
 import Testing
+import SwiftPortsTestSupport
 @testable import SSHKeygenCommand
 
 @Suite("ssh-keygen command")
@@ -17,7 +18,7 @@ struct SSHKeygenTests {
     }
 
     func directory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Keygen-\(UUID().uuidString)")
+        let url = TestTemporaryDirectory.root.appendingPathComponent("Keygen-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

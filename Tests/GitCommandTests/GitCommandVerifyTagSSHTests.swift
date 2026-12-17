@@ -5,6 +5,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ArgumentParser
 import ShellKit
 import SSHKit
@@ -75,7 +76,7 @@ struct GitCommandVerifyTagSSHTests {
     /// `alice`, who is allowed), `v2` (signed by `mallory`, who is not).
     /// The committer identity is the repository's own config.
     private func makeFixture(allowed: Bool = true) throws -> Fixture {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("VerifySSH-\(UUID().uuidString)")
         let keys = root.appendingPathComponent("keys"), repo = root.appendingPathComponent("repo")
         for dir in [keys, repo] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
@@ -239,7 +240,7 @@ struct GitCommandVerifyTagSSHTests {
     @Test("sshTagVerificationUnavailableProgram: no processes at all fails, never skips")
     func sshTagVerificationUnavailableProgram() async throws {
         // No ssh-keygen needed: the launcher refuses before anything runs.
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("VerifySSHDenied-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -274,7 +275,7 @@ struct GitCommandVerifyTagSSHTests {
 
     @Test("registered ssh-keygen verifies a signed tag with empty PATH and mapped sandbox paths")
     func registeredKeygenWithoutSystemProcess() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("EmbeddedSSH-\(UUID().uuidString)")
+        let root = TestTemporaryDirectory.root.appendingPathComponent("EmbeddedSSH-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try systemGit(["init", "-q", "-b", "main"], in: root)

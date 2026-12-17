@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ShellKit
 @testable import SwiftGit
 
@@ -41,7 +42,7 @@ import ShellKit
     /// The gate now names the host — instead of "non-file URL has no host to authorize", which no
     /// host allowlist could ever pass.
     @Test func cloneOfScpLikeRemoteIsJudgedByHost() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("GitClientRemoteAuthorizationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -61,9 +62,9 @@ import ShellKit
     /// connects: its URL after `insteadOf`, a push's push URL, a path as
     /// the process reads it. Before, only typed remotes were gated.
     @Test func configuredRemotesAreJudgedByWhereTheyConnect() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("GitClientRemoteAuthorizationTests-\(UUID().uuidString)")
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("GitClientRemoteAuthorizationTests-outside-\(UUID().uuidString)")
         defer { [root, outside].forEach { try? FileManager.default.removeItem(at: $0) } }
         let repo = root.appendingPathComponent("repo")
@@ -134,7 +135,7 @@ import ShellKit
             defer { free(resolved) }
             return String(cString: resolved)
         }
-        let base = URL(fileURLWithPath: try #require(onDisk(FileManager.default.temporaryDirectory.path)))
+        let base = URL(fileURLWithPath: try #require(onDisk(TestTemporaryDirectory.root.path)))
         let root = base.appendingPathComponent("GitClientRemoteAuthorizationTests-\(UUID().uuidString)")
         let name = "relative-\(UUID().uuidString).git"
         // `../../<name>` from `repo/sub` is inside the sandbox; from the
@@ -187,7 +188,7 @@ import ShellKit
 
     @Test
     func cloneOfBracketedIPv6RemoteIsJudgedByHost() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("GitClientRemoteAuthorizationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
