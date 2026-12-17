@@ -6,12 +6,15 @@
 // other global/system setting) can't reach a test or its store.
 import Foundation
 import ShellKit
+import SwiftPortsTestSupport
 
 struct IsolatedLFSHost: Sendable {
     let root: URL
     let home: URL
     let xdgConfigHome: URL
     let globalConfig: URL
+    /// Removes the root when the last copy of this host goes.
+    private let directory: ScopedTemporaryDirectory
 
     /// A short random name, so paths under the root (worktree metadata
     /// included) stay within Windows' `MAX_PATH`, which libgit2 enforces there.
@@ -26,8 +29,8 @@ struct IsolatedLFSHost: Sendable {
     /// Makes the directories and an empty global config under a fresh
     /// temporary root.
     init() {
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent(Self.shortName("LFS"), isDirectory: true)
+        directory = ScopedTemporaryDirectory(name: Self.shortName("LFS"))
+        root = directory.url
         home = root.appendingPathComponent("home", isDirectory: true)
         xdgConfigHome = root.appendingPathComponent("xdg", isDirectory: true)
         // libgit2 finds the global config as `$HOME/.gitconfig`; git is told the same file.

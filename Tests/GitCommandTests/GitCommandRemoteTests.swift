@@ -11,6 +11,7 @@ import Testing
 import ArgumentParser
 import ShellKit
 import ShellCommandKit
+import SwiftPortsTestSupport
 @testable import SwiftGit
 @testable import GitCommand
 
@@ -20,13 +21,15 @@ struct GitCommandRemoteTests {
     /// This test's own git configuration, in place of the host's.
     private let host = IsolatedGitHost()
 
+    /// This test's repositories, side by side, removed with it.
+    private let scratch = ScopedTemporaryDirectory(name: "GitRemote-\(UUID().uuidString)")
+
     private struct Failure: Error, CustomStringConvertible {
         let description: String
     }
 
     private func tmp(_ label: String) -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(label)-\(UUID().uuidString)")
+        scratch.url.appendingPathComponent("\(label)-\(UUID().uuidString)")
     }
 
     /// The system `git`, for setup and inspection.
@@ -1747,7 +1750,7 @@ struct GitCommandRemoteTests {
     /// Whether the system `git` is 2.54 or later, whose words the
     /// expected refusals are; older ones word some of them differently.
     private func systemGitSpeaksLike254() throws -> Bool {
-        let version = try systemGit(["--version"], in: FileManager.default.temporaryDirectory)
+        let version = try systemGit(["--version"], in: scratch.url)
         let numbers = version.split(separator: " ").dropFirst(2).first?
             .split(separator: ".").prefix(2).compactMap { Int($0) } ?? []
         guard numbers.count == 2 else { return false }
