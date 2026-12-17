@@ -151,6 +151,8 @@ class SimulatorTests(unittest.TestCase):
                     self.assertEqual(ci.main(), 1)
             self.assertIn("::error::", output.getvalue())
             self.assertIn("20261119.0378.1", output.getvalue())
+            self.assertTrue(any(call.args[0] == "top" and call.kwargs == {"timeout": 30}
+                                for call in run.call_args_list))
             run.assert_any_call("xcrun", "simctl", "list", "runtimes", timeout=30)
             run.assert_any_call("xcodebuild", "-showsdks", timeout=30)
             run.assert_any_call("xcode-select", "-p", timeout=30)

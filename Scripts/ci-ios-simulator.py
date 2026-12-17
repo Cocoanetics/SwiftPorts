@@ -204,7 +204,10 @@ def main():
         test()
     except (RuntimeError, ValueError, KeyError, OSError) as error:
         print(f"::error::iOS Simulator CI failed on image {image}: {error}", flush=True)
-        for command in (("xcrun", "simctl", "list", "runtimes"),
+        # Load, memory, swap and the busiest processes show what starves the runner.
+        for command in (("top", "-l", "2", "-s", "1", "-n", "15", "-o", "cpu",
+                         "-stats", "pid,ppid,command,cpu,mem,state,time"),
+                        ("xcrun", "simctl", "list", "runtimes"),
                         ("xcodebuild", "-showsdks"), ("xcode-select", "-p")):
             try:
                 run(*command, timeout=30)
