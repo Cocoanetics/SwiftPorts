@@ -1,13 +1,17 @@
 """Regression checks for runner images carrying runtimes newer than Xcode."""
 
 import contextlib
+import errno
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -143,6 +147,79 @@ class SimulatorTests(unittest.TestCase):
                                timeout=1 if activity_timeout else 0.05,
                                test_activity_timeout=activity_timeout, capture=True)
                 self.assertIsNotNone(processes[-1].returncode)
+
+    def test_timeout_signals_the_command_itself_when_its_group_is_refused(self):
+        processes = []
+        popen = subprocess.Popen
+
+        def start(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            processes.append(process)
+            return process
+
+        refused = Mock(side_effect=PermissionError(errno.EPERM, "Operation not permitted"))
+        for activity_timeout in (None, 0.05):
+            with self.subTest(activity_timeout=activity_timeout):
+                with contextlib.redirect_stdout(io.StringIO()), patch.object(ci.subprocess, "Popen", side_effect=start), \
+                        patch.object(ci.os, "killpg", refused):
+                    with self.assertRaisesRegex(RuntimeError, "Timed out"):
+                        ci.run(sys.executable, "-c", "import time; time.sleep(30)",
+                               timeout=1 if activity_timeout else 0.05,
+                               test_activity_timeout=activity_timeout, capture=True)
+                self.assertEqual(processes[-1].returncode, -signal.SIGTERM)
+                self.assertEqual([call.args[1] for call in refused.call_args_list[-2:]],
+                                 [signal.SIGTERM, signal.SIGKILL])
+
+    def test_timeout_survives_a_group_macos_refuses_to_signal(self):
+        # The command exits but a helper it started in another session keeps its
+        # output pipe open. The unreaped command is then its group's only member,
+        # and macOS refuses to signal that group with EPERM (#344).
+        killpg = os.killpg
+        refused = []
+
+        def observe(pid, sig):
+            try:
+                killpg(pid, sig)
+            except PermissionError:
+                refused.append(sig)
+                raise
+
+        with tempfile.TemporaryDirectory() as directory:
+            helper_pid = Path(directory, "helper.pid")
+            command = (sys.executable, "-c",
+                       "import pathlib, subprocess, sys; helper = subprocess.Popen("
+                       "[sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True); "
+                       f"pathlib.Path({str(helper_pid)!r}).write_text(str(helper.pid))")
+            started = time.monotonic()
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), patch.object(ci.os, "killpg", observe), \
+                        patch.object(ci, "TERMINATION_TIMEOUT", 0.5):
+                    with self.assertRaisesRegex(RuntimeError, "Timed out after 2s"):
+                        ci.run(*command, timeout=2, capture=True)
+            finally:
+                if helper_pid.exists():
+                    os.kill(int(helper_pid.read_text()), signal.SIGKILL)
+        self.assertLess(time.monotonic() - started, 10)
+        if sys.platform == "darwin":
+            self.assertEqual(refused, [signal.SIGTERM])
+
+    def test_timeout_handler_bounds_every_wait_for_a_command_that_never_exits(self):
+        # On a starved runner a killed xcodebuild can stay mid-exit: no signal
+        # reaches it, it does not exit and it does not close its output.
+        refused = PermissionError(errno.EPERM, "Operation not permitted")
+        process = Mock(pid=4242, stdout=None)
+        process.communicate.side_effect = subprocess.TimeoutExpired(("xcodebuild",), 1500)
+        process.wait.side_effect = subprocess.TimeoutExpired(("xcodebuild",), ci.TERMINATION_TIMEOUT)
+        process.send_signal.side_effect = refused
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(ci.subprocess, "Popen", return_value=process), \
+                patch.object(ci.os, "killpg", side_effect=refused):
+            with self.assertRaisesRegex(RuntimeError, "Timed out after 1500s: xcodebuild"):
+                ci.run("xcodebuild", "-resolvePackageDependencies", timeout=1500)
+        self.assertEqual([call.args[0] for call in process.send_signal.call_args_list],
+                         [signal.SIGTERM, signal.SIGKILL])
+        waits = process.wait.call_args_list + process.communicate.call_args_list
+        self.assertEqual(len(waits), 3)
+        self.assertTrue(all(call.kwargs.get("timeout") is not None for call in waits))
 
     def test_monitored_command_streams_output_and_preserves_exit_status(self):
         for status in (0, 7):

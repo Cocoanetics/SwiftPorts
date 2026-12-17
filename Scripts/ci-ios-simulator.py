@@ -18,6 +18,8 @@ DESTINATION_DISCOVERY_TIMEOUT = 300
 PACKAGE_RESOLUTION_TIMEOUT = 1500
 TEST_SESSION_TIMEOUT = 1500
 TEST_ACTIVITY_TIMEOUT = 300
+# How long a signalled command gets to exit and close its output.
+TERMINATION_TIMEOUT = 10
 
 
 def wait_for_tests(process, command, timeout, activity_timeout):
@@ -57,6 +59,39 @@ def wait_for_tests(process, command, timeout, activity_timeout):
                 return
 
 
+def signal_command(process, sig):
+    """Signal the command's process group, or the command itself if macOS refuses the group."""
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS answers EPERM when every member of the group has exited or is
+        # still exiting: a killed xcodebuild on a starved runner, or a command
+        # whose helper in another session keeps its output open (#344).
+        try:
+            process.send_signal(sig)
+        except OSError:
+            pass
+
+
+def stop(process):
+    """Kill a timed-out command and collect what it printed, waiting only briefly."""
+    signal_command(process, signal.SIGTERM)
+    try:
+        process.wait(timeout=TERMINATION_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        pass
+    # Include child test runners, which otherwise survive xcodebuild.
+    signal_command(process, signal.SIGKILL)
+    try:
+        output, _ = process.communicate(timeout=TERMINATION_TIMEOUT)
+    except subprocess.TimeoutExpired as error:
+        # The command may still be exiting, or a helper can hold the pipe open.
+        output = (error.output or b"").decode(errors="replace")
+    return output
+
+
 def run(*command, timeout=120, capture=False, test_activity_timeout=None):
     print("+ " + " ".join(command), flush=True)
     process = subprocess.Popen(
@@ -71,20 +106,7 @@ def run(*command, timeout=120, capture=False, test_activity_timeout=None):
         else:
             output, _ = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        # Include child test runners, which otherwise survive xcodebuild.
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            pass
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        output, _ = process.communicate()
+        output = stop(process)
         if output:
             print(output, flush=True)
         reason = " without test activity" if error.timeout == test_activity_timeout else ""
