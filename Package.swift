@@ -657,7 +657,21 @@ let package = Package(
         ),
         .testTarget(
             name: "ForgeKitTests",
-            dependencies: ["ForgeKit"]
+            dependencies: ["ForgeKit", "SwiftPortsTestSupport"]
+        ),
+
+        // MARK: SwiftPortsTestSupport (issue #340)
+        // Where test fixtures are made: one directory per test process under
+        // `$TMPDIR` (Apple's `FileManager.temporaryDirectory` ignores it),
+        // removed at exit; `ScopedTemporaryDirectory` goes with its last
+        // reference. Foundation-only, so it builds on every platform.
+        .target(
+            name: "SwiftPortsTestSupport",
+            path: "Tests/SwiftPortsTestSupport"
+        ),
+        .testTarget(
+            name: "SwiftPortsTestSupportTests",
+            dependencies: ["SwiftPortsTestSupport"]
         ),
 
         // MARK: libsecret shim (Linux secret persistence)
@@ -708,7 +722,7 @@ let package = Package(
         .testTarget(
             name: "ZipKitTests",
             dependencies: [
-                "ZipKit",
+                "ZipKit", "SwiftPortsTestSupport",
                 // Same rationale as TarKitTests — needed to write
                 // malicious zips for the path-traversal extract guards.
                 .product(name: "Archive", package: "swift-archive"),
@@ -755,7 +769,7 @@ let package = Package(
         .testTarget(
             name: "TarKitTests",
             dependencies: [
-                "TarKit",
+                "TarKit", "SwiftPortsTestSupport",
                 // Direct libarchive access so tests can mint archives
                 // with hostile entry names that our own create() refuses
                 // to produce — needed to verify the extract path-
@@ -847,7 +861,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GzipKitTests",
-            dependencies: ["GzipKit"]
+            dependencies: ["GzipKit", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "GzipTests",
@@ -899,7 +913,7 @@ let package = Package(
         ),
         .testTarget(
             name: "Bzip2KitTests",
-            dependencies: ["Bzip2Kit"]
+            dependencies: ["Bzip2Kit", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "Bzip2Tests",
@@ -948,7 +962,7 @@ let package = Package(
         ),
         .testTarget(
             name: "XzKitTests",
-            dependencies: ["XzKit"]
+            dependencies: ["XzKit", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "XzTests",
@@ -997,7 +1011,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZstdKitTests",
-            dependencies: ["ZstdKit"]
+            dependencies: ["ZstdKit", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "ZstdTests",
@@ -1045,7 +1059,7 @@ let package = Package(
         ),
         .testTarget(
             name: "Lz4KitTests",
-            dependencies: ["Lz4Kit"]
+            dependencies: ["Lz4Kit", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "Lz4Tests",
@@ -1188,6 +1202,7 @@ let package = Package(
         .testTarget(
             name: "GitHubTests",
             dependencies: [
+                "SwiftPortsTestSupport",
                 "GitHub", "ForgeKit", .product(name: "ShellKit", package: "ShellKit"),
                 "JqKit", "Lz4Kit", "TarKit", "XzKit", "ZipKit",
             ] + (buildingForAndroid ? [] : ["GhCommand"]),
@@ -1228,7 +1243,7 @@ let package = Package(
         ),
         .testTarget(
             name: "GitLabTests",
-            dependencies: ["GitLab", "ForgeKit",
+            dependencies: ["GitLab", "ForgeKit", "SwiftPortsTestSupport",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio")]
@@ -1291,13 +1306,13 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftGitTests",
-            dependencies: ["SwiftGit", "ForgeKit", "TarKit"]
+            dependencies: ["SwiftGit", "ForgeKit", "TarKit", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "GitCommandTests",
             dependencies: [
                 .target(name: "GitCommand", condition: .when(platforms: commandTestPlatforms)),
-                "SwiftGit", "ForgeKit", "SwiftPortsCommands", "SSHKit",
+                "SwiftGit", "ForgeKit", "SwiftPortsCommands", "SSHKit", "SwiftPortsTestSupport",
                 // The in-process LFS server for `git push` and LFS transfer oracles.
                 "GitLFSTestSupport", "GitLFSKit",
                 // `Shell.parsableCommand`, to run git the way a host shell does.
@@ -1350,6 +1365,7 @@ let package = Package(
                 "GitLFSTestSupport",
                 "SSHTestSupport",
                 "SwiftGit",
+                "SwiftPortsTestSupport",
                 .product(name: "ShellKit", package: "ShellKit"),
             ]
         ),
@@ -1396,13 +1412,13 @@ let package = Package(
         ),
         .testTarget(
             name: "RipgrepKitTests",
-            dependencies: ["RipgrepKit"]
+            dependencies: ["RipgrepKit", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "RgTests",
             dependencies: [
                 .target(name: "RgCommand", condition: .when(platforms: commandTestPlatforms)),
-                "RipgrepKit",
+                "RipgrepKit", "SwiftPortsTestSupport",
             ]
         ),
 
@@ -1438,13 +1454,13 @@ let package = Package(
         ),
         .testTarget(
             name: "FdKitTests",
-            dependencies: ["FdKit", "RipgrepKit"]
+            dependencies: ["FdKit", "RipgrepKit", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "FdTests",
             dependencies: [
                 .target(name: "FdCommand", condition: .when(platforms: commandTestPlatforms)),
-                "FdKit", "RipgrepKit",
+                "FdKit", "RipgrepKit", "SwiftPortsTestSupport",
             ]
         ),
 
@@ -1480,16 +1496,17 @@ let package = Package(
         // packages link the product from their own test targets.
         .target(
             name: "SSHTestSupport",
+            dependencies: ["SwiftPortsTestSupport"],
             path: "Tests/SSHTestSupport"
         ),
         .testTarget(
             name: "SSHTestSupportTests",
-            dependencies: ["SSHTestSupport"]
+            dependencies: ["SSHTestSupport", "SwiftPortsTestSupport"]
         ),
         .testTarget(
             name: "SSHKitTests",
             dependencies: [
-                "SSHKit", "SSHTestSupport",
+                "SSHKit", "SSHTestSupport", "SwiftPortsTestSupport",
                 // `EmbeddedChannel`, for `SSHClientCancellationTests`' socket-adoption race.
                 .product(name: "NIOEmbedded", package: "swift-nio"),
             ],
@@ -1521,7 +1538,10 @@ let package = Package(
         ),
         .testTarget(
             name: "SSHKeygenTests",
-            dependencies: ["SSHKeygenCommand", "SSHKit", .product(name: "ShellKit", package: "ShellKit")]
+            dependencies: [
+                "SSHKeygenCommand", "SSHKit", "SwiftPortsTestSupport",
+                .product(name: "ShellKit", package: "ShellKit")
+            ]
         ),
         .executableTarget(
             name: "ssh",
@@ -1532,6 +1552,7 @@ let package = Package(
             name: "SSHTests",
             dependencies: [
                 .target(name: "SSHCommand", condition: .when(platforms: commandTestPlatforms)),
+                "SwiftPortsTestSupport",
                 .product(name: "ShellKit", package: "ShellKit"),
             ]
         ),
@@ -1561,7 +1582,8 @@ let package = Package(
         .testTarget(
             name: "GitKitSSHTests",
             dependencies: [
-                "GitKitSSH", "SSHKit", "ForgeKit", "SSHTestSupport", .product(name: "GitKit", package: "GitKit"),
+                "GitKitSSH", "SSHKit", "ForgeKit", "SSHTestSupport", "SwiftPortsTestSupport",
+                .product(name: "GitKit", package: "GitKit"),
                 // Issue #300's stalled-push regression drives real pushes through SwiftGit's
                 // native-operation boundary; its loopback peer is a bare NIO listener.
                 "SwiftGit",
@@ -1616,7 +1638,7 @@ let package = Package(
         .testTarget(
             name: "Sqlite3Tests",
             dependencies: [
-                "Sqlite3Shell",
+                "Sqlite3Shell", "SwiftPortsTestSupport",
                 .product(name: "SQLiteKit", package: "SQLiteKit"),
             ]
         ),
