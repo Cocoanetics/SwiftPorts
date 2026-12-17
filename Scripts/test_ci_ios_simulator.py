@@ -89,7 +89,8 @@ class SimulatorTests(unittest.TestCase):
                           if "-resolvePackageDependencies" in command)
         discovery = next(i for i, command in enumerate(commands) if "-showdestinations" in command)
         build = next(i for i, command in enumerate(commands) if "build-for-testing" in command)
-        boot = commands.index(("xcrun", "simctl", "boot", UDID))
+        boot = next(i for i, command in enumerate(commands)
+                    if command[:4] == ("xcrun", "simctl", "boot", UDID))
         test = next(i for i, command in enumerate(commands) if "test-without-building" in command)
         shutdown = commands.index(("xcrun", "simctl", "shutdown", UDID))
         self.assertLess(resolution, discovery)
@@ -107,6 +108,22 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[test].kwargs["test_launch_timeout"], 900)
         self.assertIn("platform=iOS Simulator,id=" + UDID, commands[test])
         self.assertEqual(run.call_args_list[shutdown].kwargs["timeout"], 60)
+
+    def test_boot_disables_the_jobs_that_flooded_the_runner(self):
+        # Job 154750930198: chronod's widget extensions, plus diagnosticd and
+        # apsd, were what `top` showed after boot. Flags follow the device,
+        # which is how `simctl boot` accepts --disabledJob. SpringBoard and
+        # testmanagerd stay enabled so XCTest can launch the test runner.
+        with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
+            ci.test()
+        boot = next(call.args for call in run.call_args_list
+                    if call.args[:3] == ("xcrun", "simctl", "boot"))
+        self.assertEqual(boot, (
+            "xcrun", "simctl", "boot", UDID,
+            "--disabledJob=com.apple.chronod",
+            "--disabledJob=com.apple.diagnosticd",
+            "--disabledJob=com.apple.apsd",
+        ))
 
     def test_failures_before_the_test_run_never_boot_the_simulator(self):
         for fail in ("-resolvePackageDependencies", "-showdestinations", "build-for-testing"):

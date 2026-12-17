@@ -23,6 +23,16 @@ TEST_ACTIVITY_TIMEOUT = 300
 TEST_LAUNCH_TIMEOUT = 900
 # How long a signalled command gets to exit and close its output.
 TERMINATION_TIMEOUT = 10
+# Launchd jobs left off for the test boot. On image 20261216.0451.1, chronod
+# started every WidgetKit extension and, with diagnosticd and apsd, left the
+# runner with no idle CPU (#344). SpringBoard and testmanagerd stay enabled:
+# XCTest uses them to launch the test runner. diskimagesiod is a host process
+# and has no simulator job to disable.
+DISABLED_BOOT_JOBS = (
+    "com.apple.chronod",
+    "com.apple.diagnosticd",
+    "com.apple.apsd",
+)
 
 
 def wait_for_tests(process, command, timeout, activity_timeout, launch_timeout=None):
@@ -186,9 +196,13 @@ def test():
     run(*common, *destination, "build-for-testing", timeout=1500)
     # A fresh device's first boot loads the runner for minutes: on image
     # 20261216.0451.1 the load average neared 500, and resolving or building
-    # alongside it never finished (#344). Boot only for the test run. bootstatus
-    # hangs indefinitely on some images even after boot exits successfully.
-    run("xcrun", "simctl", "boot", udid, timeout=SIMULATOR_BOOT_TIMEOUT)
+    # alongside it never finished (#344). Boot only for the test run, and
+    # leave off the jobs that flooded that boot. The device comes first:
+    # simctl treats a leading option as the device name. bootstatus hangs
+    # indefinitely on some images even after boot exits successfully.
+    run("xcrun", "simctl", "boot", udid,
+        *(f"--disabledJob={job}" for job in DISABLED_BOOT_JOBS),
+        timeout=SIMULATOR_BOOT_TIMEOUT)
     # This is also the readiness gate for the simulator finishing that boot, so
     # the first test activity may take fifteen minutes. Afterwards, bound silent
     # stalls to five minutes while active suites can run longer. Keep a separate
