@@ -56,10 +56,11 @@ class SimulatorTests(unittest.TestCase):
         with patch.object(ci, "run", return_value=runtimes), contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(ci.available_runtime("27.0"))
 
-    def simulate(self, *, destinations=None, fail=None):
+    def simulate(self, *, destinations=None, fail=()):
         def run(*command, **kwargs):
-            if fail and fail in command:
-                raise RuntimeError("Timed out: " + fail)
+            for word in fail:
+                if word in command:
+                    raise RuntimeError("Timed out: " + word)
             if "--show-sdk-version" in command:
                 return "27.1"
             if "runtimes" in command:
@@ -79,28 +80,51 @@ class SimulatorTests(unittest.TestCase):
             return ""
         return patch.object(ci, "run", side_effect=run)
 
-    def test_boot_precedes_destination_check_and_build(self):
+    def test_simulator_boots_only_after_resolution_discovery_and_build(self):
+        # Image 20261216.0451.1 slowed to a crawl minutes after the boot (#344).
         with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
             ci.test()
         commands = [call.args for call in run.call_args_list]
-        boot = commands.index(("xcrun", "simctl", "boot", UDID))
         resolution = next(i for i, command in enumerate(commands)
                           if "-resolvePackageDependencies" in command)
         discovery = next(i for i, command in enumerate(commands) if "-showdestinations" in command)
         build = next(i for i, command in enumerate(commands) if "build-for-testing" in command)
-        self.assertLess(boot, resolution)
+        boot = commands.index(("xcrun", "simctl", "boot", UDID))
+        test = next(i for i, command in enumerate(commands) if "test-without-building" in command)
+        shutdown = commands.index(("xcrun", "simctl", "shutdown", UDID))
         self.assertLess(resolution, discovery)
         self.assertLess(discovery, build)
+        self.assertLess(build, boot)
+        self.assertEqual(test, boot + 1)
+        self.assertEqual(shutdown, len(commands) - 1)
         self.assertEqual(run.call_args_list[boot].kwargs["timeout"], 300)
         self.assertFalse(any("bootstatus" in command for command in commands))
         self.assertEqual(run.call_args_list[resolution].kwargs["timeout"], 1500)
         self.assertEqual(run.call_args_list[discovery].kwargs["timeout"], 300)
         self.assertEqual(run.call_args_list[build].kwargs["timeout"], 1500)
-        test = run.call_args_list[-1]
-        self.assertIn("test-without-building", test.args)
-        self.assertEqual(test.kwargs["timeout"], 1500)
-        self.assertEqual(test.kwargs["test_activity_timeout"], 300)
-        self.assertIn("platform=iOS Simulator,id=" + UDID, test.args)
+        self.assertEqual(run.call_args_list[test].kwargs["timeout"], 1500)
+        self.assertEqual(run.call_args_list[test].kwargs["test_activity_timeout"], 300)
+        self.assertIn("platform=iOS Simulator,id=" + UDID, commands[test])
+        self.assertEqual(run.call_args_list[shutdown].kwargs["timeout"], 60)
+
+    def test_failures_before_the_test_run_never_boot_the_simulator(self):
+        for fail in ("-resolvePackageDependencies", "-showdestinations", "build-for-testing"):
+            with self.subTest(fail=fail), self.simulate(fail=(fail,)) as run:
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, fail):
+                    ci.test()
+                self.assertFalse(any("boot" in call.args for call in run.call_args_list))
+
+    def test_failed_test_run_leaves_the_simulator_up_for_diagnostics(self):
+        with self.simulate(fail=("test-without-building",)) as run:
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+                ci.test()
+        self.assertFalse(any("shutdown" in call.args for call in run.call_args_list))
+
+    def test_shutdown_failure_does_not_fail_a_passing_run(self):
+        output = io.StringIO()
+        with self.simulate(fail=("shutdown",)), contextlib.redirect_stdout(output):
+            ci.test()
+        self.assertIn("Simulator shutdown failed: Timed out: shutdown", output.getvalue())
 
     def test_creates_fresh_device_on_matched_runtime(self):
         with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
@@ -116,12 +140,13 @@ class SimulatorTests(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "absent"):
                     ci.test()
                 self.assertFalse(any("build-for-testing" in call.args for call in run.call_args_list))
+                self.assertFalse(any("boot" in call.args for call in run.call_args_list))
 
     def test_failure_reports_image_and_diagnostics(self):
         for fail in ("boot", "-resolvePackageDependencies",
                      "-showdestinations", "build-for-testing", "test-without-building"):
             output = io.StringIO()
-            with self.simulate(fail=fail) as run, patch.dict(os.environ, {"ImageVersion": "20261119.0378.1"}):
+            with self.simulate(fail=(fail,)) as run, patch.dict(os.environ, {"ImageVersion": "20261119.0378.1"}):
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(ci.main(), 1)
             self.assertIn("::error::", output.getvalue())

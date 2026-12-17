@@ -14,6 +14,7 @@ import time
 
 
 SIMULATOR_BOOT_TIMEOUT = 300
+SIMULATOR_SHUTDOWN_TIMEOUT = 60
 DESTINATION_DISCOVERY_TIMEOUT = 300
 PACKAGE_RESOLUTION_TIMEOUT = 1500
 TEST_SESSION_TIMEOUT = 1500
@@ -159,9 +160,6 @@ def test():
         "xcrun", "simctl", "create", "ci-iphone", "iPhone 16", runtime, capture=True,
     )
     print(f"Testing iOS SDK {sdk}, runtime {runtime}, simulator {udid}", flush=True)
-    # bootstatus hangs indefinitely on the affected image even after boot exits
-    # successfully. Xcode can discover a registered device while it finishes booting.
-    run("xcrun", "simctl", "boot", udid, timeout=SIMULATOR_BOOT_TIMEOUT)
 
     # Keep all Xcode products outside the checkout, including destination probes.
     build_root = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "SwiftPorts-iOS"
@@ -170,6 +168,7 @@ def test():
     # A clean runner resolves and downloads the full package graph here. Keep
     # that work out of the shorter destination-discovery budget.
     run(*common, "-resolvePackageDependencies", timeout=PACKAGE_RESOLUTION_TIMEOUT)
+    # The new device is an eligible destination while it is still shut down.
     destinations = run(
         *common, "-showdestinations", timeout=DESTINATION_DISCOVERY_TIMEOUT, capture=True,
     )
@@ -180,12 +179,22 @@ def test():
         raise RuntimeError(f"SDK {sdk} simulator {udid} is absent from eligible scheme destinations")
     destination = ("-destination", f"platform=iOS Simulator,id={udid}", "-destination-timeout", "60")
     run(*common, *destination, "build-for-testing", timeout=1500)
+    # On image 20261216.0451.1 the runner slowed to a crawl about nine minutes
+    # after the simulator booted (#344), so boot only for the test run. bootstatus
+    # hangs indefinitely on some images even after boot exits successfully.
+    run("xcrun", "simctl", "boot", udid, timeout=SIMULATOR_BOOT_TIMEOUT)
     # This is also the readiness gate for a simulator still finishing its boot.
     # Bound silent launch/stalls to five minutes, while active suites can run
     # longer. Keep a separate overall cap even if tests continually make progress.
     run(*common, *destination, "-parallel-testing-enabled", "NO",
         "test-without-building", timeout=TEST_SESSION_TIMEOUT,
         test_activity_timeout=TEST_ACTIVITY_TIMEOUT)
+    # Leave the job's cleanup steps an idle runner. A failed run keeps the
+    # simulator up, so the diagnostics see the load it causes.
+    try:
+        run("xcrun", "simctl", "shutdown", udid, timeout=SIMULATOR_SHUTDOWN_TIMEOUT)
+    except (RuntimeError, OSError) as error:
+        print(f"Simulator shutdown failed: {error}", flush=True)
 
 
 def main():
