@@ -60,6 +60,9 @@ let androidDroppedTargets: Set<String> = [
     // platforms; `SSHKit`/`GitKitSSH` themselves — the libraries, not
     // their tests — stay on Android, same as `GitHub`.)
     "GitHubTests", "SSHKitTests", "GitKitSSHTests",
+    // SigstoreKitTests links the same BoringSSL C++ target through
+    // SigstoreKit's `Crypto` / `X509` dependencies; `SigstoreKit` stays.
+    "SigstoreKitTests",
     // GitLFSKitTests links swift-crypto's BoringSSL C++ target too (through
     // GitLFSKit's `Crypto` dependency), so it's dropped for the same reason.
     // `GitLFSKit` itself stays on Android.
@@ -403,6 +406,10 @@ let package = Package(
         .library(name: "GlamCommand", targets: ["GlamCommand"]),
         .executable(name: "glam", targets: ["glam"]),
 
+        // SigstoreKit — the sigstore-go verification subset `gh attestation`
+        // uses (bundles, trusted roots, TUF, Fulcio/Rekor/CT/RFC 3161 checks).
+        .library(name: "SigstoreKit", targets: ["SigstoreKit"]),
+
         // GitHub umbrella — gh(1) port.
         .library(name: "GitHub", targets: ["GitHub"]),
         .library(name: "GhCommand", targets: ["GhCommand"]),
@@ -492,6 +499,14 @@ let package = Package(
                  traits: [.defaults, "YAML", "CommandLineArguments"]),
         .package(url: "https://github.com/apple/swift-crypto",
                  from: "3.0.0"),
+        // X.509 parsing, chain validation and ASN.1 for SigstoreKit
+        // (`gh attestation`, issue #341). 1.21.2 is the newest release
+        // that still accepts swift-crypto 3.x and has the raw-signature
+        // `Certificate.PublicKey.isValidSignature(_:for:signatureAlgorithm:)`.
+        .package(url: "https://github.com/apple/swift-certificates",
+                 from: "1.21.2"),
+        .package(url: "https://github.com/apple/swift-asn1",
+                 from: "1.1.0"),
 
         // Engine for SSHKit: mainline SwiftNIO SSH (Citadel and its
         // swift-nio-ssh fork are reference-only, per issue #112 — no
@@ -1147,6 +1162,43 @@ let package = Package(
             ]
         ),
 
+        // MARK: SigstoreKit (issue #341)
+        // Port of the sigstore-go verification subset `gh attestation`
+        // runs: protobuf-JSON bundles and trusted roots, the TUF client that
+        // refreshes them, and the DSSE / Fulcio chain / SCT / Rekor / RFC 3161
+        // checks. Flat library, ArgumentParser-free; swift-certificates and
+        // swift-asn1 carry the X.509 and DER work, swift-crypto the hashes.
+        .target(
+            name: "SigstoreKit",
+            dependencies: [
+                .product(name: "ShellKit", package: "ShellKit"),
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "X509", package: "swift-certificates"),
+                .product(name: "SwiftASN1", package: "swift-asn1")
+            ],
+            path: "Sources/SigstoreKit",
+            resources: [
+                // TUF trust anchors (sigstore-go v1.4.0's and gh's embedded
+                // root.json) and the trusted roots they last delivered.
+                // `.process` flattens them to the bundle root, like GlamKit.
+                .process("TrustedRootData")
+            ]
+        ),
+        // Links swift-crypto's BoringSSL (C++) like GitHubTests — dropped
+        // on Android (see `androidDroppedTargets`).
+        .testTarget(
+            name: "SigstoreKitTests",
+            dependencies: [
+                "SigstoreKit",
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "X509", package: "swift-certificates"),
+                .product(name: "SwiftASN1", package: "swift-asn1")
+            ],
+            resources: [
+                .copy("Fixtures")
+            ]
+        ),
+
         // MARK: GitHub umbrella
         .target(
             name: "GitHub",
@@ -1172,6 +1224,9 @@ let package = Package(
                 "JqKit",
                 "Lz4Kit",
                 .product(name: "ShellKit", package: "ShellKit"),
+                // `gh attestation` (issue #341).
+                "SigstoreKit",
+                .product(name: "Crypto", package: "swift-crypto"),
                 "SwiftGit",
                 "TarKit",
                 "XzKit",
@@ -1189,7 +1244,7 @@ let package = Package(
             name: "GitHubTests",
             dependencies: [
                 "GitHub", "ForgeKit", .product(name: "ShellKit", package: "ShellKit"),
-                "JqKit", "Lz4Kit", "TarKit", "XzKit", "ZipKit",
+                "JqKit", "Lz4Kit", "TarKit", "XzKit", "ZipKit", "SigstoreKit",
             ] + (buildingForAndroid ? [] : ["GhCommand"]),
             resources: [
                 .copy("Fixtures"),

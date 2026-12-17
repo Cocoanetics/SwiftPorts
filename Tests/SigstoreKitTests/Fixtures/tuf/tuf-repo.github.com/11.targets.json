@@ -1,0 +1,96 @@
+{
+ "signatures": [
+  {
+   "keyid": "1b8fa2a77525b38ef24804d3d907ca96f76d178a49520333626ba36d319c5790",
+   "sig": "3044022072cbfee2e79ee879157c1d841fc64bc6f4014b932645060dea5f3b96408fabf1022021606d02382314a35a831d94a216f3ccd55a83db68d1a307c57192f038173ca7"
+  },
+  {
+   "keyid": "d6a89e23fb22801a0d1186bf1bdd007e228f65a8aa9964d24d06cb5fbb0ce91c",
+   "sig": "30450221009f7ceb592d87c2e713521397fc7f675d818f2a9e449ae4f9c1dc7d4948c1d70402200433b48f0e223bb534d37e245311df0449a7eb1dd80335c6470d25568b3d68c0"
+  },
+  {
+   "keyid": "a10513a5ab61acd0c6b6fbe0504856ead18f3b17c4fabbe3fa848c79a5a187cf",
+   "sig": "30460221009dd7efdeb93fe4b30de6efd3c5a7dc7b9b8f903657dc5d4acb93a339d4ad5e6c022100b723f5c4223f3c6608d41fcf0f328612825bf7c89a15146180bef555ae81f976"
+  },
+  {
+   "keyid": "8b498a80a1b7af188c10c9abdf6aade81d14faaffcde2abcd6063baa673ebd12",
+   "sig": "304502204e78f7ec45d47dc214a71857776fb62617b6a9f647163e013cba1a738a52a520022100f754c51da6828fb7d5e34023e5f696fcee61186e5d2275066ba82ec027e88cb4"
+  },
+  {
+   "keyid": "56db9f7d64bef1feab6190760336643b20196af4875ee8be915e78f239863aae",
+   "sig": "3046022100891859fcfc62390ca20e251f5ae9be9bd1cfb8eb7210bab3c9052f921f427dd7022100b79e5ce5fb22041e78b926323d4c64b2ecd1d6087ce68c72945ffa49aa767609"
+  },
+  {
+   "keyid": "88737ccdac7b49cc237e9aaead81be2a40278b886a693d8149a19cf543f093d3",
+   "sig": "3045022100fc3e6770ac2e4101ec5a311d01a61df7d51d42afadedbcf94c8cc60491a27edf022008b42862486edc19746ec20a7c838ab82218bd814a558227db5e1d89faadf594"
+  },
+  {
+   "keyid": "54809115b40137aac01af4b7ac2408c77ea0d58fa4dad48fc3196497d2a26f44",
+   "sig": "3046022100cd50e4228aca735888a6da0ea94248e0ab9e230dde78fd17c83ab816053d1fb9022100ea14c0416b56de4d6e6a4939870f9c6f0fe5279fa5c0ca1a6c4bf0f92c7f9557"
+  }
+ ],
+ "signed": {
+  "_type": "targets",
+  "expires": "2027-07-29T23:29:24Z",
+  "spec_version": "1.0.31",
+  "targets": {
+   "prod-ae-01.trusted_root.json": {
+    "hashes": {
+     "sha256": "53518e5fb5a58073ed70ac0a143cfabbf35163d0e05515a3ca5c402d46fc68dd"
+    },
+    "length": 26578
+   },
+   "prod-brs-01.trusted_root.json": {
+    "hashes": {
+     "sha256": "8eec4192f21c06f475be4130d58c83cc28fd61fc777032e327c93391746afdae"
+    },
+    "length": 5370
+   },
+   "prod-cus-01.trusted_root.json": {
+    "hashes": {
+     "sha256": "baad6bc510500e41a53cf812b68a2ea10190868986bbbdca6eb12d29572e49ce"
+    },
+    "length": 26582
+   },
+   "prod-inc-01.trusted_root.json": {
+    "hashes": {
+     "sha256": "67b949ce9cc692178b1b1497c4cd96f8b1835a4d7ac038db218b3bc93c5d5910"
+    },
+    "length": 5370
+   },
+   "prod-jpw-01.trusted_root.json": {
+    "hashes": {
+     "sha256": "701435fcaa50e2c1e9686de670f793c673716a7d1da00f75eb157c42d2c4a065"
+    },
+    "length": 15976
+   },
+   "prod-sdc-01.trusted_root.json": {
+    "hashes": {
+     "sha256": "7d1902b963122d5a45ee411b47f092fd3db1895fe1bd92d0b7eacfc993dae6bd"
+    },
+    "length": 26582
+   },
+   "prod-weu-01.trusted_root.json": {
+    "hashes": {
+     "sha256": "23910f01014f026045beef2860198429fb0dec35c6c08a9f750c9df1364cfb15"
+    },
+    "length": 31879
+   },
+   "prod-wus3-01.trusted_root.json": {
+    "hashes": {
+     "sha256": "a4c14e95fba51b6a939c366dba900c6d4bfcc5ff2510a167f446759fb4b9ad2c"
+    },
+    "length": 15970
+   },
+   "trusted_root.json": {
+    "hashes": {
+     "sha256": "4e8b69449ee442962b292ec1826d30d88b38790a2c4a2c9df4ca1bffdfbd1d61"
+    },
+    "length": 36910
+   }
+  },
+  "version": 11,
+  "x-tuf-on-ci-expiry-period": 240,
+  "x-tuf-on-ci-signing-period": 60
+ }
+}
