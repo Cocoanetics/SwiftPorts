@@ -74,7 +74,7 @@ struct SSHClientCancellationTests {
 
         let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
         let task = Task { try await client.exec("git-upload-pack '/repo.git'") }
-        #expect(await signalled(server.parkedAuthentication.parked))
+        #expect(await server.parkedAuthentication.parked())
 
         let start = ContinuousClock.now
         task.cancel()
@@ -104,12 +104,14 @@ struct SSHClientCancellationTests {
         let closed = DispatchSemaphore(value: 0)
         let holdUntilClosed: @Sendable () async -> Void = { _ = await signalled(closed) }
 
+        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
         let task = Task {
             try await SSHClient.$sessionOpenFailureObserver.withValue(holdUntilClosed) {
                 try await client.exec("git-upload-pack '/repo.git'")
             }
         }
-        #expect(await signalled(server.parkedAuthentication.parked))
+        #expect(await server.parkedAuthentication.parked())
+        #expect(watchdog.disarm() == false)
 
         try await client.close()
         #expect(await signalled(shutdowns))
