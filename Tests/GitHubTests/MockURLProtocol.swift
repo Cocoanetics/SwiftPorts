@@ -22,7 +22,7 @@ final class TestLockedBox<T>: @unchecked Sendable {
 /// `handler` is a process-global, so suites that touch it MUST be
 /// nested inside a `@Suite(.serialized)` outer suite to prevent
 /// concurrent suites from racing each other on it.
-final class MockURLProtocol: URLProtocol, @unchecked Sendable {
+final class MockURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
     private static let state = TestLockedBox<Handler?>(nil)
 

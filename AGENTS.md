@@ -337,5 +337,6 @@ Quick highlights:
 
 For the GitHub port specifically: `codespace ssh` (dev-tunnels + PTY),
 `extension install` (Go-binary plugin model), web-OAuth flow (browser +
-localhost listener; device flow is sufficient). `gh attestation` covers
-files, not container images (`oci://`).
+localhost listener; device flow is sufficient). `gh attestation` supports
+files and container-image subjects (`oci://`), including registry bundle lookup
+with `verify --bundle-from-oci`.

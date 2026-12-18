@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 /// Deterministic 401 → credential retry, independent of other HTTP suites.
-final class LFSFilterURLProtocol: URLProtocol, @unchecked Sendable {
+final class LFSFilterURLProtocol: URLProtocol {
     override static func canInit(with request: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 

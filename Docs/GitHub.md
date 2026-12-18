@@ -84,14 +84,14 @@ gh version
 ## Artifact attestations (`gh attestation`)
 
 ```
-gh attestation verify <file> (-R owner/repo | --owner owner)
+gh attestation verify <file|oci://image> (-R owner/repo | --owner owner)
     [--signer-workflow … | --signer-repo … | --cert-identity … | --cert-identity-regex …]
     [--cert-oidc-issuer …] [--predicate-type …] [--deny-self-hosted-runners]
     [--signer-digest …] [--source-ref …] [--source-digest …]
-    [--bundle <file.json|file.jsonl>] [--custom-trusted-root <trusted_root.jsonl>]
+    [--bundle <file.json|file.jsonl> | --bundle-from-oci] [--custom-trusted-root <trusted_root.jsonl>]
     [--no-public-good] [-d sha256|sha512] [-L <limit>] [--hostname …]
     [--format json] [--jq …]
-gh attestation download <file> (-R owner/repo | --owner owner)
+gh attestation download <file|oci://image> (-R owner/repo | --owner owner)
     [--predicate-type …] [-d sha256|sha512] [-L <limit>] [--hostname …]
 gh attestation trusted-root [--tuf-url <url> --tuf-root <root.json>] [--verify-only]
 ```
@@ -104,6 +104,27 @@ certificate summary, verified timestamps, identity and in-toto statement),
 and `download` writes `<alg>:<digest>.jsonl` (`<alg>-<digest>.jsonl` on
 Windows) in the current directory.
 
+**Container images.** Both `verify` and `download` resolve `oci://` subjects
+from the registry's manifest bytes (including image indexes), using the image's
+digest algorithm for digest-pinned references and SHA-256 for tags. The file
+`--digest-alg` flag does not change this. By default bundles come from GitHub's
+Attestations API; `verify --bundle-from-oci` instead reads Sigstore bundle
+referrers, falling back to the OCI `sha256-<digest>` index tag when the registry
+does not support the referrers API. `download` has no `--bundle-from-oci` flag,
+matching upstream. Local `--bundle` files work with OCI subjects too, but the
+image manifest must still be resolved against its registry.
+
+Registry authentication uses Docker's `auths`, `credHelpers` and `credsStore`
+configuration (`DOCKER_CONFIG` / `~/.docker/config.json`), or Podman's
+`REGISTRY_AUTH_FILE` / XDG `containers/auth.json` fallback, with Basic and Bearer
+token exchange. As in upstream gh 2.104.0's `authn.DefaultKeychain`, GitHub API
+tokens (`GH_TOKEN` / `GITHUB_TOKEN`) are not registry credentials. Credential
+helper processes are available on macOS and Linux; sandboxed Apple platforms
+and Windows can use inline registry credentials. Bundle layers may be raw JSON
+or gzip; desktop macOS, Linux and Windows also support zstd layers. The existing
+`GzipKit` and `ZstdKit` targets supply decompression; no package dependencies
+were added.
+
 Verification runs in-process on [`SigstoreKit`](../Sources/SigstoreKit/),
 the port of the sigstore-go v1.4.0 verifier gh uses, built on
 swift-certificates, swift-asn1 and swift-crypto — no Go code, no `cosign`,
@@ -111,7 +132,7 @@ no shell-out:
 
 - attestations by digest from `GET /repos/{owner}/{repo}/attestations/{digest}`
   (or `/orgs/{owner}/…`), each bundle read from its snappy-compressed
-  `bundle_url`, or from `--bundle`;
+  `bundle_url`, from `--bundle`, or from OCI Sigstore bundle referrers;
 - Sigstore bundles v0.1–v0.3 (gh itself requires v0.2+): the DSSE signature
   over the in-toto statement, checked with the leaf certificate's key;
 - the Fulcio chain to the trusted root's CA for code signing, valid at every
@@ -141,8 +162,7 @@ neither is left. For offline verification, save the output of
 `gh attestation trusted-root` (which always refreshes through TUF) and pass
 it as `--custom-trusted-root`.
 
-Not ported yet: container images (`oci://…` artifacts and
-`--bundle-from-oci`), GHE.com tenancy hosts (refused with an error),
+Not ported yet: GHE.com tenancy hosts (refused with an error),
 `--template`, Rekor v2 (tile-based) log entries, and TTY-colorized JSON.
 
 ## Networking

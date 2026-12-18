@@ -14,7 +14,8 @@ extension AttestationVerify {
         apiClient: () async throws -> AttestationAPIClient,
         trustedRoots: TrustedRootSource,
         localTimeZone: TimeZone,
-        digest: ((String, String) async throws -> DigestedArtifact)? = nil
+        digest: ((String, String) async throws -> DigestedArtifact)? = nil,
+        registry: OCIRegistryClient = OCIRegistryClient()
     ) async throws -> ExitCode? {
         func fail(_ message: String) -> ExitCode {
             logger.error(message + "\n")
@@ -67,6 +68,12 @@ extension AttestationVerify {
         guard (1...1000).contains(limit) else {
             return fail("limit \(limit) not allowed, must be between 1 and 1000")
         }
+        if bundleFromOCI, !artifactPath.hasPrefix("oci://") {
+            return fail("bundle-from-oci flag can only be used with OCI artifact paths")
+        }
+        if bundleFromOCI, let bundle, !bundle.isEmpty {
+            return fail("bundle-from-oci flag cannot be used with bundle-path flag")
+        }
         if let hostname {
             if hostname.trimmingCharacters(in: .whitespaces).isEmpty {
                 return fail("error parsing hostname: a value for hostname is required")
@@ -96,7 +103,9 @@ extension AttestationVerify {
         do {
             try await verify(
                 artifactPath: artifactPath, host: host, client: client, verifier: verifier, logger: logger,
-                localTimeZone: localTimeZone, digest: digest ?? DigestedArtifact.digestLocalFile)
+                localTimeZone: localTimeZone, digest: digest ?? {
+                    try await DigestedArtifact.digest($0, algorithm: $1, registry: registry)
+                }, registry: registry)
             return nil
         } catch {
             return fail("\nError: \(AttestationError.text(of: error))")
@@ -111,7 +120,8 @@ extension AttestationVerify {
         verifier: AttestationVerifier,
         logger: AttestationLogger,
         localTimeZone: TimeZone,
-        digest: (String, String) async throws -> DigestedArtifact
+        digest: (String, String) async throws -> DigestedArtifact,
+        registry: OCIRegistryClient
     ) async throws {
         var options = EnforcementCriteria.Options()
         options.owner = owner ?? ""
@@ -151,7 +161,8 @@ extension AttestationVerify {
         }
         logger.printf("Loaded digest \(artifact.digestWithAlgorithm) for \(artifact.url)\n")
 
-        let attestations = try await loadAttestations(artifact: artifact, client: client, logger: logger)
+        let attestations = try await loadAttestations(
+            artifact: artifact, client: client, logger: logger, registry: registry)
 
         logger.println("\nThe following policy criteria will be enforced:")
         logger.println(criteria.policyInformation())
@@ -228,8 +239,26 @@ extension AttestationVerify {
     /// and to user-initiated attestations), or from `--bundle` and then
     /// filtered locally.
     private func loadAttestations(
-        artifact: DigestedArtifact, client: AttestationAPIClient?, logger: AttestationLogger
+        artifact: DigestedArtifact, client: AttestationAPIClient?, logger: AttestationLogger,
+        registry: OCIRegistryClient
     ) async throws -> [Attestation] {
+        if bundleFromOCI {
+            let attestations: [Attestation]
+            do { attestations = try await registry.attestations(artifact) }
+            catch {
+                logger.println(logger.red("✗ Loading attestations from OCI registry failed"))
+                throw error
+            }
+            let filtered: [Attestation]
+            do { filtered = try Attestation.filter(attestations, predicateType: predicateType) }
+            catch {
+                logger.println(logger.red(AttestationError.text(of: error)))
+                throw error
+            }
+            let count = attestations.count == 1 ? "1 attestation" : "\(attestations.count) attestations"
+            logger.println("Loaded \(count) from OCI registry")
+            return filtered
+        }
         guard let bundle else {
             guard let client else {
                 logger.println(logger.red("✗ No APIClient provided"))

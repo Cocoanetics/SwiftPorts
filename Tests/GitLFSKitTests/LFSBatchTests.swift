@@ -9,7 +9,7 @@ import FoundationNetworking
 /// Records the requests a batch test's `URLSession` makes. The handler is
 /// process-global, so this suite is serialized. State is not the credential
 /// suite's `LFSMockURLProtocol`, which tests may run beside this one.
-final class LFSBatchURLProtocol: URLProtocol, @unchecked Sendable {
+final class LFSBatchURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) -> (Int, Data)
     private static let state = BatchLock<(Handler, [URLRequest])?>(nil)
 
