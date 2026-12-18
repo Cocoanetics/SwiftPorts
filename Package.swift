@@ -1261,7 +1261,8 @@ let package = Package(
             dependencies: [
                 "SwiftPortsTestSupport",
                 "GitHub", "ForgeKit", .product(name: "ShellKit", package: "ShellKit"),
-                "JqKit", "Lz4Kit", "TarKit", "XzKit", "ZipKit", "SigstoreKit",
+                "JqKit", "Lz4Kit", "TarKit", "XzKit", "ZipKit", "SigstoreKit", "GzipKit",
+                .target(name: "ZstdKit", condition: .when(platforms: [.macOS, .linux, .windows])),
             ] + (buildingForAndroid ? [] : ["GhCommand"]),
             resources: [
                 .copy("Fixtures"),
