@@ -49,15 +49,6 @@ final class OCIRedirectPolicy: NSObject, URLSessionTaskDelegate {
     }
 
     static func isPrivateAddress(_ host: String) -> Bool {
-        let value = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
-        if value.contains(":") {
-            return value == "::1" || value == "::" || value.hasPrefix("fc") || value.hasPrefix("fd")
-                || value.hasPrefix("fe8") || value.hasPrefix("fe9") || value.hasPrefix("fea") || value.hasPrefix("feb")
-                || (value.hasPrefix("::ffff:") && isPrivateAddress(String(value.dropFirst(7))))
-        }
-        let octets = value.split(separator: ".").compactMap { Int($0) }
-        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return false }
-        return [0, 10, 127].contains(octets[0]) || (octets[0] == 169 && octets[1] == 254)
-            || (octets[0] == 172 && (16...31).contains(octets[1])) || (octets[0] == 192 && octets[1] == 168)
+        OCIIPAddress.isPrivateOrLinkLocal(host)
     }
 }
