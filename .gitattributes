@@ -1,0 +1,6 @@
+# Sigstore and TUF data is byte-exact: TUF hashes cover the trusted roots,
+# and the attestation tests compare with upstream gh's output byte for
+# byte. Keep line-ending conversion (core.autocrlf on Windows) away.
+Sources/SigstoreKit/TrustedRootData/** -text
+Tests/SigstoreKitTests/Fixtures/** -text
+Tests/GitHubTests/Fixtures/attestation* -text

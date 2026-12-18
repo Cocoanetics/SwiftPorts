@@ -108,7 +108,11 @@ jobs:
     # don't compile here; the unit-shape suites in GitCommandTests,
     # GitLabTests, GitHubTests, ZipKitTests still run.
     runs-on: xcode-27
-    timeout-minutes: 45
+    # Package resolution (~10-15 min), build-for-testing (~16) and tests
+    # (~10) already took 29-43 minutes before swift-certificates,
+    # swift-asn1 and SigstoreKit joined the build (#342), and 45 cancelled
+    # its runs. Leave room for runner variance.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
       - name: Select Xcode 27.0 (Swift 6.4)

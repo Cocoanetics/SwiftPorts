@@ -138,6 +138,7 @@ public struct GhCommand: AsyncParsableCommand {
             VersionCommand.self,
             AuthCommand.self,
             ApiCommand.self,
+            AttestationCommand.self,
             RepoCommand.self,
             ReleaseCommand.self,
             IssueCommand.self,

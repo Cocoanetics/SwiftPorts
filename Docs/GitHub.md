@@ -75,10 +75,75 @@ gh secret     list / set / delete (repo + env + dependabot scopes)
 gh cache      list / delete
 gh config     get / set / list
 gh api        the generic raw-API hatch
+gh attestation  verify / download / trusted-root  (alias `at`)
 gh browse     open the resolved repo / PR / issue / file / commit
               in your browser (with `--no-browser` for printing only)
 gh version
 ```
+
+## Artifact attestations (`gh attestation`)
+
+```
+gh attestation verify <file> (-R owner/repo | --owner owner)
+    [--signer-workflow … | --signer-repo … | --cert-identity … | --cert-identity-regex …]
+    [--cert-oidc-issuer …] [--predicate-type …] [--deny-self-hosted-runners]
+    [--signer-digest …] [--source-ref …] [--source-digest …]
+    [--bundle <file.json|file.jsonl>] [--custom-trusted-root <trusted_root.jsonl>]
+    [--no-public-good] [-d sha256|sha512] [-L <limit>] [--hostname …]
+    [--format json] [--jq …]
+gh attestation download <file> (-R owner/repo | --owner owner)
+    [--predicate-type …] [-d sha256|sha512] [-L <limit>] [--hostname …]
+gh attestation trusted-root [--tuf-url <url> --tuf-root <root.json>] [--verify-only]
+```
+
+Same flags, default policy, messages and exit codes as upstream gh
+2.104.0: progress goes to stderr only when stdout is a terminal, failures
+print `Error: …` and exit 1, `--format json` prints the same JSON array
+(bundle re-serialized as protobuf JSON, `verificationResult` with the
+certificate summary, verified timestamps, identity and in-toto statement),
+and `download` writes `<alg>:<digest>.jsonl` (`<alg>-<digest>.jsonl` on
+Windows) in the current directory.
+
+Verification runs in-process on [`SigstoreKit`](../Sources/SigstoreKit/),
+the port of the sigstore-go v1.4.0 verifier gh uses, built on
+swift-certificates, swift-asn1 and swift-crypto — no Go code, no `cosign`,
+no shell-out:
+
+- attestations by digest from `GET /repos/{owner}/{repo}/attestations/{digest}`
+  (or `/orgs/{owner}/…`), each bundle read from its snappy-compressed
+  `bundle_url`, or from `--bundle`;
+- Sigstore bundles v0.1–v0.3 (gh itself requires v0.2+): the DSSE signature
+  over the in-toto statement, checked with the leaf certificate's key;
+- the Fulcio chain to the trusted root's CA for code signing, valid at every
+  verified timestamp; the certificate's embedded SCTs (Public Good);
+- Rekor v1 entries: signed entry timestamp, Merkle inclusion proof against
+  the signed checkpoint, and the logged signature, certificate and payload
+  hash matching the bundle; RFC 3161 timestamps from GitHub's TSA (private
+  repositories, GitHub's Sigstore instance);
+- the in-toto subject digest, the predicate type, and gh's certificate
+  policy (source repository owner / URI, SAN pattern, OIDC issuer, runner
+  environment, digests and ref).
+
+**Trusted roots.** Without `--custom-trusted-root`, the Public Good and
+GitHub trusted roots come from their TUF repositories
+(`tuf-repo-cdn.sigstore.dev`, `tuf-repo.github.com`), starting from the same
+`root.json` anchors upstream embeds (`Sources/SigstoreKit/TrustedRootData/`)
+and cached for a day in gh's cache directory (`$XDG_CACHE_HOME/gh` or
+`~/.cache/gh`, under `.sigstore/root`), as upstream does. As in sigstore-go
+v1.4.0 and go-tuf v2.4.2, the cached metadata is verified from those embedded
+anchors on every run, never from a cached `root.json`. Both anchors have
+expired (Public Good v14 on 2026-06-22, GitHub v3 on 2025-04-11), so gh and
+this port currently refresh online on every verification. Like upstream, the
+port bundles no trusted root to fall back on: when TUF fails (the repository
+can't be reached, or its metadata doesn't verify, rolls back or has
+expired), that instance's verifier is left out, and verification fails when
+neither is left. For offline verification, save the output of
+`gh attestation trusted-root` (which always refreshes through TUF) and pass
+it as `--custom-trusted-root`.
+
+Not ported yet: container images (`oci://…` artifacts and
+`--bundle-from-oci`), GHE.com tenancy hosts (refused with an error),
+`--template`, Rekor v2 (tile-based) log entries, and TTY-colorized JSON.
 
 ## Networking
 
@@ -145,14 +210,15 @@ have two alternatives:
 - [`swift-configuration`](https://github.com/apple/swift-configuration)
   (with `YAML` + `CommandLineArguments` traits)
 - [`swift-crypto`](https://github.com/apple/swift-crypto)
+- [`swift-certificates`](https://github.com/apple/swift-certificates) and
+  [`swift-asn1`](https://github.com/apple/swift-asn1) (through `SigstoreKit`,
+  for `gh attestation`)
 - [`Yams`](https://github.com/jpsim/Yams) for hosts.yml read/write
 - Apple's `Security` framework for Keychain access
 - Sibling SwiftPorts ports — see the embedded-tools table above.
 
 ## Skipped / out of scope
 
-- **`gh attestation`** — Sigstore + transparency-log stack, large
-  dependency footprint.
 - **`gh codespace ssh`** — needs dev-tunnels and PTY plumbing.
 - **`gh extension install`** — upstream extensions are Go binaries;
   the plugin model doesn't translate cleanly.

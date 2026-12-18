@@ -14,6 +14,7 @@ history, and one test runner.
 | `UnzipCommand` | `unzip`| Info-ZIP `unzip(1)` — extract / list / test / pipe. |
 | `GitHub`       | —      | GitHub SDK: API client, Codable models, OAuth device flow, GraphQL. No ArgumentParser dependency. |
 | `GhCommand`    | `gh`   | The `gh` subcommand tree — built on top of `GitHub` + `ForgeKit`. SwiftBash extends `GhCommand` to register the whole tree as a Bash builtin. |
+| `SigstoreKit`  | —      | Sigstore verification for `gh attestation` (issue #341): port of the sigstore-go v1.4.0 verifier subset gh uses — protobuf-JSON bundles (v0.1–v0.3) and trusted roots, DSSE signatures, Fulcio chains (swift-certificates), embedded SCTs, Rekor v1 signed entry timestamps / inclusion proofs / checkpoints, RFC 3161 timestamps, certificate identity policy — and a TUF client (go-tuf updater semantics) refreshing `trusted_root.json` from the upstream-embedded TUF roots. Only those `root.json` anchors are bundled: as upstream, a failed TUF refresh leaves that verifier out instead of falling back to a stored trusted root (offline verification takes `--custom-trusted-root`). No ArgumentParser; `SigstoreKitTests` is dropped on Android (BoringSSL). `GhCommand` builds `gh attestation verify / download / trusted-root` on it. |
 | `GitLab`       | —      | GitLab SDK: REST API client (`X-Next-Page` pagination, Bearer auth, `gitlab.com` and self-hosted instances), Codable models, `RepositoryReference` with nested-subgroup support. No ArgumentParser dependency. |
 | `GlabCommand`  | `glab` | The `glab` subcommand tree — built on top of `GitLab` + `ForgeKit`. Today: `issue list / view / create / close / reopen / note / subscribe / unsubscribe / delete / board`, `mr list / view / create / update / close / reopen / merge / approve / unapprove / note / subscribe / unsubscribe / checkout / diff / delete`, `ci list / view / trace / status / retry / cancel / trigger / run / lint`, `repo {view,list,create,clone,fork,archive,unarchive,edit,delete}`, `release {list,view,create,delete,download}`, `tag {list,create,delete}`, `variable {list,set,unset}`, `label {list,create,delete}`, `api`, `auth {status,login,logout,token}`. Uses libgit2 via `SwiftGit.GitClient` (no shell-out). |
 | `GlamKit`      | —      | Markdown → ANSI renderer compatible with `charmbracelet/glamour`'s stylesheet model. Built on `swift-markdown` (CommonMark + GFM). Honors `GLAMOUR_STYLE`, terminal capability (`TERM` / `COLORTERM` / `NO_COLOR`), and emits OSC 8 hyperlinks when supported. `gh` / `glab` use it to render PR / issue / release bodies. |
@@ -81,6 +82,7 @@ source is the authority — **read it, don't guess.**
 | `zip` / `unzip`      | Info-ZIP            | <https://infozip.sourceforge.net> · C |
 | `sqlite3` / `SQLiteKit` | SQLite shell     | <https://sqlite.org> · C |
 | `GitLFSKit`          | Git LFS (`git-lfs` ≥ 3.x; `lfsapi`, `config`, `creds`) | <https://github.com/git-lfs/git-lfs> · Go |
+| `SigstoreKit` (`gh attestation`) | sigstore-go v1.4.0 (`verify`, `bundle`, `root`, `tuf`) as gh 2.104.0 uses it | <https://github.com/sigstore/sigstore-go> · Go |
 | `ssh` / `SSHKit`     | OpenSSH client (`ssh(1)`, `ssh_config(5)`, `known_hosts(5)`) | <https://github.com/openssh/openssh-portable> · C |
 
 On the maintainer's always-on dev machine the two forge CLIs are cloned locally
@@ -333,7 +335,7 @@ Quick highlights:
 
 ## Skipped / out of scope
 
-For the GitHub port specifically: `attestation` (Sigstore stack),
-`codespace ssh` (dev-tunnels + PTY), `extension install` (Go-binary
-plugin model), web-OAuth flow (browser + localhost listener; device
-flow is sufficient).
+For the GitHub port specifically: `codespace ssh` (dev-tunnels + PTY),
+`extension install` (Go-binary plugin model), web-OAuth flow (browser +
+localhost listener; device flow is sufficient). `gh attestation` covers
+files, not container images (`oci://`).
