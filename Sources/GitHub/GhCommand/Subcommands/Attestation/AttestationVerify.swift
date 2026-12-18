@@ -37,11 +37,13 @@ struct AttestationVerify: AsyncParsableCommand {
         `signature.certificate` and `verifiedTimestamps` properties hold values
         the workflow that created the attestation cannot manipulate.
 
-        Container images (`oci://<image-uri>`) are not supported by this port.
+        Container images use `oci://<image-uri>`. Authenticate with the container
+        registry first. Use `--bundle-from-oci` to fetch attestations from the
+        image's registry instead of GitHub.
         """
     )
 
-    @Argument(help: "Path to the artifact file.")
+    @Argument(help: "Path to the artifact file or oci://<image-uri>.")
     var artifacts: [String] = []
 
     @Option(name: [.customShort("b"), .long],
@@ -49,6 +51,11 @@ struct AttestationVerify: AsyncParsableCommand {
                 "Path to bundle on disk, either a single bundle in a JSON file or a JSON lines file with multiple "
                     + "bundles"))
     var bundle: String?
+
+    @Flag(name: .customLong("bundle-from-oci"),
+          help: ArgumentHelp("When verifying an OCI image, fetch the attestation bundle from the OCI registry "
+            + "instead of from GitHub"))
+    var bundleFromOCI = false
 
     @Option(name: [.customShort("d"), .customLong("digest-alg")],
             help: "The algorithm used to compute a digest of the artifact: {sha256|sha512}")

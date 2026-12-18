@@ -13,7 +13,7 @@ struct AttestationDownload: AsyncParsableCommand {
         discussion: """
         Download attestations associated with an artifact for offline use.
 
-        The command requires a file path to an artifact, and either the
+        The command requires a file path or `oci://<image-uri>`, and either the
         `--repo` flag (e.g. --repo github/example) or the `--owner` flag
         (e.g. --owner github).
 
@@ -23,11 +23,11 @@ struct AttestationDownload: AsyncParsableCommand {
         On Windows, where colons can't be used in file names, a dash
         separates the algorithm from the digest ("sha256-1234.jsonl").
 
-        Container images (`oci://<image-uri>`) are not supported by this port.
+        Authenticate with the container registry before providing an OCI URI.
         """
     )
 
-    @Argument(help: "Path to the artifact file.")
+    @Argument(help: "Path to the artifact file or oci://<image-uri>.")
     var artifacts: [String] = []
 
     @Option(name: [.customShort("o"), .long], help: "GitHub organization to scope attestation lookup by")
@@ -67,7 +67,8 @@ struct AttestationDownload: AsyncParsableCommand {
         logger: AttestationLogger,
         apiClient: () async throws -> AttestationAPIClient,
         directory: URL,
-        digest: ((String, String) async throws -> DigestedArtifact)? = nil
+        digest: ((String, String) async throws -> DigestedArtifact)? = nil,
+        registry: OCIRegistryClient = OCIRegistryClient()
     ) async throws -> ExitCode? {
         func fail(_ message: String) -> ExitCode {
             logger.error(message + "\n")
@@ -99,7 +100,7 @@ struct AttestationDownload: AsyncParsableCommand {
         do {
             try await download(
                 artifactPath: artifactPath, client: client, logger: logger, directory: directory,
-                digest: digest ?? DigestedArtifact.digestLocalFile)
+                digest: digest ?? { try await DigestedArtifact.digest($0, algorithm: $1, registry: registry) })
             return nil
         } catch {
             return fail("Failed to download the artifact's bundle(s): \(AttestationError.text(of: error))")

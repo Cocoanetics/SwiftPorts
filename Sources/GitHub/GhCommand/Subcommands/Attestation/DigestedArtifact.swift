@@ -12,6 +12,17 @@ struct DigestedArtifact: Sendable, Equatable {
     /// `sha256:<hex>`.
     var digestWithAlgorithm: String { "\(algorithm):\(digest)" }
 
+    /// `artifact.NewDigestedArtifact`: only an explicit OCI scheme selects
+    /// registry resolution. The digest algorithm flag applies to files only.
+    static func digest(
+        _ reference: String, algorithm: String, registry: OCIRegistryClient
+    ) async throws -> DigestedArtifact {
+        if reference.hasPrefix("oci://") {
+            return try await registry.digest(String(reference.dropFirst(6)))
+        }
+        return try await digestLocalFile(reference, algorithm: algorithm)
+    }
+
     /// The digest decoded from hex (`BuildDigestPolicyOption`).
     var digestBytes: Data {
         var bytes = [UInt8]()

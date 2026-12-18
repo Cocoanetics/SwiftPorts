@@ -1232,6 +1232,8 @@ let package = Package(
         .target(
             name: "GhCommand",
             dependencies: [
+                "GzipKit",
+                .target(name: "ZstdKit", condition: .when(platforms: [.macOS, .linux, .windows])),
                 "GlamKit",
                 "GitHub",
                 "ForgeKit",
