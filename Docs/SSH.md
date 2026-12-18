@@ -92,9 +92,10 @@ The lazy `SSHClient.connect(…identities:identitiesOnly:identityFiles:…)`
 takes them directly.
 
 Supplied keys are ordered as `sshconnect2.c`'s `pubkey_prepare` orders agent
-keys. They are offered first, in order. An `IdentityFile` whose public key
-(`file.pub`, a public key line, or the private file's public section) matches
-a supplied key is dropped, and the remaining files follow. With
+keys. Supplied keys whose public key an `IdentityFile` names come first (that
+file is dropped), then the other supplied keys, each group in the given order,
+then the remaining files. An `IdentityFile`'s public key comes from
+`file.pub`, a public key line, or the private file's public section. With
 `IdentitiesOnly yes`, only supplied keys that match an `IdentityFile` are
 offered.
 

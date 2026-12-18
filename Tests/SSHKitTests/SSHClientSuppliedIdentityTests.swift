@@ -96,7 +96,7 @@ struct SSHClientSuppliedIdentityTests {
         let files = [root.appendingPathComponent("first").path, matched]
         let open = try await SSHIdentityOrder.prepare(
             identities: [other, identity], identityFiles: files, identitiesOnly: false)
-        #expect(open.identities.map(\.publicKey) == [other.publicKey, identity.publicKey])
+        #expect(open.identities.map(\.publicKey) == [identity.publicKey, other.publicKey])
         #expect(open.identityFiles == [files[0]])
         let only = try await SSHIdentityOrder.prepare(
             identities: [other, identity], identityFiles: files, identitiesOnly: true)

@@ -11,16 +11,19 @@ enum SSHIdentityOrder {
         for path in identityFiles {
             files.append((path, try await publicKey(ofIdentityFile: path)))
         }
+        // Keys an `IdentityFile` names are preferred; the rest follow them (`TAILQ_CONCAT(preferred,
+        // &agent)`), and the files nobody matched come last.
         var preferred: [SSHPrivateKey] = []
+        var unmatched: [SSHPrivateKey] = []
         for identity in identities {
             if let index = files.firstIndex(where: { $0.key == identity.publicKey }) {
                 files.remove(at: index)
                 preferred.append(identity)
             } else if !identitiesOnly {
-                preferred.append(identity)
+                unmatched.append(identity)
             }
         }
-        return (preferred, files.map(\.path))
+        return (preferred + unmatched, files.map(\.path))
     }
 
     /// `load_public_identity_files`: the public half without a passphrase, from `path.pub`, a
