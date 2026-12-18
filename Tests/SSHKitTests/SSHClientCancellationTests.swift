@@ -4,6 +4,7 @@
 import Foundation
 import NIOCore
 import NIOEmbedded
+import NIOPosix
 import NIOSSH
 import Testing
 
@@ -269,8 +270,9 @@ struct SSHClientCancellationTests {
 
     @Test("a wait whose future succeeds as cancellation tears it down still throws")
     func successAfterCancellation() async throws {
-        let loop = EmbeddedEventLoop()
-        let future = loop.makeSucceededFuture(42)
+        // A real loop: the wait registers its callback from whichever thread runs the task, and
+        // `EmbeddedEventLoop` may only be used from the thread that created it.
+        let future = MultiThreadedEventLoopGroup.singleton.any().makeSucceededFuture(42)
         let tornDown = DispatchSemaphore(value: 0)
 
         let task = Task {
