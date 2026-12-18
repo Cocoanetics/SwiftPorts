@@ -12,6 +12,15 @@ public struct SSHPublicKey: Sendable, Equatable {
         self.algorithm = (try? reader.readUTF8String()) ?? ""
     }
 
+    /// `ecdsa-sha2-nistp256` (RFC 5656 §3.1): string identifier, string curve, string Q.
+    init(p256 key: P256.Signing.PublicKey) {
+        var writer = SSHWireWriter()
+        writer.string("ecdsa-sha2-nistp256")
+        writer.string("nistp256")
+        writer.string(key.x963Representation)
+        self.init(validatedBlob: Data(writer.bytes))
+    }
+
     public init(blob: Data) throws {
         self.init(validatedBlob: blob)
         var reader = SSHWireReader(Array(blob))

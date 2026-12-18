@@ -1,0 +1,115 @@
+#if !os(Windows)
+import Foundation
+import NIOCore
+import NIOPosix
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#elseif canImport(Android)
+import Android
+#endif
+
+/// A read-only `ssh-agent` (draft-miller-ssh-agent, OpenSSH `PROTOCOL.agent`) on a Unix domain
+/// socket, serving the keys of an `SSHAgentKeySource` to `ssh`, `ssh-add -L`,
+/// `ssh-keygen -Y sign` and anything else that reads `SSH_AUTH_SOCK` / `IdentityAgent`.
+///
+/// The socket is made mode `0600` in a directory of mode `0700`: one that doesn't exist yet is
+/// created (and removed by `stop()`), one that exists must belong to this user and be closed to
+/// group and others. A stale socket at the path is replaced; a peer whose effective uid is
+/// neither root nor this process's is disconnected unanswered, as `ssh-agent` does.
+public final class SSHAgentServer: Sendable {
+    public let socketPath: String
+    private let channel: Channel
+    private let connections: SSHAgentConnections
+    private let createdDirectory: String?
+
+    private init(socketPath: String, channel: Channel, connections: SSHAgentConnections, createdDirectory: String?) {
+        self.socketPath = socketPath
+        self.channel = channel
+        self.connections = connections
+        self.createdDirectory = createdDirectory
+    }
+
+    /// Listens on `socketPath`. A connection that, while no request of it is being answered,
+    /// doesn't deliver a complete request within `idleTimeout` is closed.
+    public static func start(
+        socketPath: String, keySource: any SSHAgentKeySource, idleTimeout: Duration = .seconds(30)
+    ) async throws -> SSHAgentServer {
+        try await start(socketPath: socketPath, keySource: keySource, idleTimeout: idleTimeout, agentUID: getuid())
+    }
+
+    /// `agentUID` is the uid peers must match; a test seam for the wrong-uid refusal.
+    static func start(
+        socketPath: String, keySource: any SSHAgentKeySource, idleTimeout: Duration, agentUID: uid_t
+    ) async throws -> SSHAgentServer {
+        let directory = (socketPath as NSString).deletingLastPathComponent
+        let createdDirectory = try prepareDirectory(directory.isEmpty ? "." : directory)
+        let connections = SSHAgentConnections()
+        let responder = SSHAgentResponder(keySource: keySource)
+        let timeout = TimeAmount(idleTimeout)
+        let bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .serverChannelOption(.backlog, value: 128) // SSH_LISTEN_BACKLOG
+            .childChannelInitializer { channel in
+                SSHAgentPeerCredentials.effectiveUID(of: channel).flatMapThrowing { peerUID in
+                    guard SSHAgentPeerCredentials.permits(peerUID: peerUID, agentUID: agentUID) else {
+                        throw SSHAgentProtocolError.peerUIDMismatch
+                    }
+                    try channel.pipeline.syncOperations.addHandlers(
+                        ByteToMessageHandler(SSHAgentMessageDecoder()),
+                        SSHAgentConnectionHandler(responder: responder, idleTimeout: timeout))
+                    connections.insert(channel)
+                }
+            }
+        do {
+            let channel = try await bootstrap
+                .bind(unixDomainSocketPath: socketPath, cleanupExistingSocketFile: true).get()
+            guard chmod(socketPath, 0o600) == 0 else {
+                let error = IOError(errnoCode: errno, reason: "chmod \(socketPath)")
+                try? await channel.close()
+                unlink(socketPath)
+                throw error
+            }
+            return SSHAgentServer(
+                socketPath: socketPath, channel: channel, connections: connections,
+                createdDirectory: createdDirectory)
+        } catch {
+            if let createdDirectory { rmdir(createdDirectory) }
+            throw error
+        }
+    }
+
+    /// Stops listening, closes every connection, and removes the socket (and the directory, if
+    /// `start` created it), as `ssh-agent`'s `cleanup_socket` does.
+    public func stop() async {
+        try? await channel.close()
+        for connection in connections.closeAll() {
+            try? await connection.close()
+        }
+        unlink(socketPath)
+        if let createdDirectory { rmdir(createdDirectory) }
+    }
+
+    /// Returns the directory when it had to be created.
+    private static func prepareDirectory(_ directory: String) throws -> String? {
+        var info = stat()
+        guard stat(directory, &info) == 0 else {
+            guard errno == ENOENT else { throw IOError(errnoCode: errno, reason: "stat \(directory)") }
+            guard mkdir(directory, 0o700) == 0 else { throw IOError(errnoCode: errno, reason: "mkdir \(directory)") }
+            guard chmod(directory, 0o700) == 0 else {
+                let error = IOError(errnoCode: errno, reason: "chmod \(directory)")
+                rmdir(directory)
+                throw error
+            }
+            return directory
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
+            throw SSHAgentError.insecureSocketDirectory(directory)
+        }
+        return nil
+    }
+}
+#endif

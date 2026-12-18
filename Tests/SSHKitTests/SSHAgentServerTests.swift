@@ -1,0 +1,187 @@
+#if os(macOS) || os(Linux)
+@preconcurrency import Crypto
+import Foundation
+import SwiftPortsTestSupport
+import Testing
+@testable import SSHKit
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+@Suite("ssh-agent server over an SSHAgentKeySource")
+struct SSHAgentServerTests {
+    private let key = P256.Signing.PrivateKey()
+    private var keySource: InMemorySSHAgentKeySource { InMemorySSHAgentKeySource(keys: [(key, "agent@test")]) }
+
+    /// A not-yet-existing socket directory short enough for `sun_path` (104 bytes on Darwin).
+    private func socketPath() -> String {
+        let name = "a-" + UUID().uuidString.prefix(8)
+        let root = TestTemporaryDirectory.root.appendingPathComponent(name).path
+        return (root.utf8.count < 96 ? root : "/tmp/" + name) + "/s"
+    }
+
+    private func signRequest(_ data: [UInt8], blob: Data? = nil, flags: Int = 0) -> [UInt8] {
+        [13] + AgentSocketClient.string(blob ?? SSHPublicKey(p256: key.publicKey).blob)
+            + AgentSocketClient.string(data) + AgentSocketClient.uint32(flags)
+    }
+
+    /// `SSH_AGENT_SIGN_RESPONSE`'s signature checked with CryptoKit, not with SSHKit's verifier.
+    private func verifyWithCryptoKit(_ reply: [UInt8], data: [UInt8]) throws -> Bool {
+        var response = SSHWireReader(Array(reply.dropFirst()))
+        #expect(reply.first == 14)
+        var blob = SSHWireReader(try response.readString())
+        #expect(try blob.readUTF8String() == "ecdsa-sha2-nistp256")
+        var integers = SSHWireReader(try blob.readString())
+        let r = try integers.readMPIntMagnitude(), s = try integers.readMPIntMagnitude()
+        let raw = [UInt8](repeating: 0, count: 32 - r.count) + r + [UInt8](repeating: 0, count: 32 - s.count) + s
+        return key.publicKey.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: raw), for: Data(data))
+    }
+
+    @Test func requestIdentitiesListsKeysAndComments() async throws {
+        let reply = await SSHAgentResponder(keySource: keySource).reply(to: [11])
+        var writer = SSHWireWriter(bytes: [12])
+        writer.uint32(1)
+        writer.string(SSHPublicKey(p256: key.publicKey).blob)
+        writer.string("agent@test")
+        #expect(reply == writer.bytes)
+    }
+
+    @Test func signRequestVerifiesWithCryptoKit() async throws {
+        let data = Array("session-id and userauth request".utf8)
+        let responder = SSHAgentResponder(keySource: keySource)
+        #expect(try verifyWithCryptoKit(await responder.reply(to: signRequest(data)), data: data))
+        // `SSH_AGENT_RSA_SHA2_256` is ignored for an ECDSA key, as `agent_decode_alg` does.
+        #expect(try verifyWithCryptoKit(await responder.reply(to: signRequest(data, flags: 2)), data: data))
+    }
+
+    @Test func derSignaturesFromAKeySourceAreReencoded() async throws {
+        struct DERSource: SSHAgentKeySource {
+            let key: P256.Signing.PrivateKey
+            func identities() async throws -> [SSHAgentIdentity] {
+                [SSHAgentIdentity(publicKey: key.publicKey, comment: "")]
+            }
+            func sign(_ data: Data, with identity: SSHAgentIdentity, flags: UInt32) async throws -> SSHAgentSignature {
+                .der(try key.signature(for: data).derRepresentation)
+            }
+        }
+        let data = Array("payload".utf8)
+        let reply = await SSHAgentResponder(keySource: DERSource(key: key)).reply(to: signRequest(data))
+        #expect(try verifyWithCryptoKit(reply, data: data))
+    }
+
+    @Test func everythingElseIsAFailure() async throws {
+        let responder = SSHAgentResponder(keySource: keySource)
+        let other = SSHPublicKey(p256: P256.Signing.PrivateKey().publicKey).blob
+        // Unknown key, truncated request, add / remove / remove-all / lock / extension / unknown.
+        let requests: [[UInt8]] = [
+            signRequest([1], blob: other), [13, 0, 0], [17], [18], [19], [22], [27], [200]
+        ]
+        for request in requests {
+            #expect(await responder.reply(to: request) == [5])
+        }
+    }
+
+    @Test func peerUIDPolicyMatchesSSHAgent() {
+        #expect(SSHAgentPeerCredentials.permits(peerUID: 501, agentUID: 501))
+        #expect(SSHAgentPeerCredentials.permits(peerUID: 0, agentUID: 501))
+        #expect(!SSHAgentPeerCredentials.permits(peerUID: 502, agentUID: 501))
+    }
+
+    @Test func socketHygiene() async throws {
+        let path = socketPath()
+        let directory = (path as NSString).deletingLastPathComponent
+        // A stale socket left by an earlier agent is replaced.
+        try FileManager.default.createDirectory(
+            atPath: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try AgentSocketClient.bindStaleSocket(path: path)
+        let server = try await SSHAgentServer.start(socketPath: path, keySource: keySource)
+        let socketMode = try #require(FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int)
+        let directoryMode = try #require(
+            FileManager.default.attributesOfItem(atPath: directory)[.posixPermissions] as? Int)
+        #expect(socketMode == 0o600)
+        #expect(directoryMode == 0o700)
+        let client = try AgentSocketClient(path: path)
+        client.request([11])
+        #expect(client.reply()?.first == 12)
+        await server.stop()
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(FileManager.default.fileExists(atPath: directory)) // not ours to remove
+        #expect(client.isClosedByAgent())
+        try? FileManager.default.removeItem(atPath: directory)
+    }
+
+    @Test func refusesAnOpenSocketDirectory() async throws {
+        let directory = (socketPath() as NSString).deletingLastPathComponent
+        try FileManager.default.createDirectory(
+            atPath: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        await #expect(throws: SSHAgentError.insecureSocketDirectory(directory)) {
+            try await SSHAgentServer.start(socketPath: directory + "/s", keySource: keySource)
+        }
+    }
+
+    @Test(arguments: [
+        // One byte over AGENT_MAX_LEN, and an empty message (no type byte) followed by more data.
+        AgentSocketClient.uint32(256 * 1024 + 1) + [11],
+        AgentSocketClient.uint32(0) + [0]
+    ])
+    func malformedFramingClosesTheConnection(_ bytes: [UInt8]) async throws {
+        let path = socketPath()
+        let server = try await SSHAgentServer.start(socketPath: path, keySource: keySource)
+        let client = try AgentSocketClient(path: path)
+        client.send(bytes)
+        #expect(client.isClosedByAgent())
+        // The agent keeps serving others.
+        let other = try AgentSocketClient(path: path)
+        other.request([11])
+        #expect(other.reply()?.first == 12)
+        await server.stop()
+    }
+
+    @Test func largestMessageIsAnswered() async throws {
+        let path = socketPath()
+        let server = try await SSHAgentServer.start(socketPath: path, keySource: keySource)
+        let client = try AgentSocketClient(path: path)
+        let data = [UInt8](repeating: 7, count: 256 * 1024 - 1 - 4 - 4 - 4 - 104)
+        let request = signRequest(data)
+        #expect(request.count <= 256 * 1024)
+        client.request(request)
+        #expect(try verifyWithCryptoKit(try #require(client.reply()), data: data))
+        await server.stop()
+    }
+
+    @Test(.enabled(if: getuid() != 0, "root may always connect, as in ssh-agent"))
+    func wrongUIDIsRefused() async throws {
+        let path = socketPath()
+        let server = try await SSHAgentServer.start(
+            socketPath: path, keySource: keySource, idleTimeout: .seconds(30), agentUID: getuid() + 1)
+        let client = try AgentSocketClient(path: path)
+        client.request([11])
+        #expect(client.reply() == nil)
+        await server.stop()
+    }
+
+    @Test func idleConnectionTimesOut() async throws {
+        let path = socketPath()
+        let server = try await SSHAgentServer.start(
+            socketPath: path, keySource: keySource, idleTimeout: .milliseconds(200))
+        let client = try AgentSocketClient(path: path)
+        client.request([11])
+        #expect(client.reply()?.first == 12)
+        client.send([0, 0]) // half a header, never completed
+        #expect(client.isClosedByAgent())
+        await server.stop()
+    }
+
+    @Test func sshsigOverTheKeySourceVerifies() async throws {
+        let identity = try #require(try await keySource.identities().first)
+        let message = Data("signed commit\n".utf8)
+        let signature = try await SSHSignature(
+            signing: message, namespace: "git", keySource: keySource, identity: identity)
+        try SSHSignature(armored: signature.armored).verify(message: message, namespace: "git")
+    }
+}
+#endif
