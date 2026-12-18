@@ -1,3 +1,4 @@
+#if !os(Windows)
 import NIOCore
 
 /// Frames `ssh-agent` requests (`PROTOCOL.agent` §3: uint32 length, then that many bytes) the
@@ -29,3 +30,4 @@ struct SSHAgentMessageDecoder: ByteToMessageDecoder {
         try decode(context: context, buffer: &buffer)
     }
 }
+#endif

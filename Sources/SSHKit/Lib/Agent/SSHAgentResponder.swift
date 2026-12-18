@@ -1,3 +1,4 @@
+#if !os(Windows)
 import Foundation
 
 /// `ssh-agent.c`'s `process_message` for a read-only agent: answers one request body (the type
@@ -54,3 +55,4 @@ struct SSHAgentResponder: Sendable {
         return writer.bytes
     }
 }
+#endif

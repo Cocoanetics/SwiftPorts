@@ -1,3 +1,4 @@
+#if !os(Windows)
 import NIOCore
 
 /// Answers one client's requests in order, one at a time, as `ssh-agent` does. While no request
@@ -76,3 +77,4 @@ final class SSHAgentConnectionHandler: ChannelInboundHandler {
         }
     }
 }
+#endif
