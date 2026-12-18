@@ -11,7 +11,7 @@ import Testing
 @testable import GhCommand
 
 extension HTTPMockedNetworkTests {
-    @Suite struct OCIAttestationTests {
+    @Suite(.timeLimit(.minutes(1))) struct OCIAttestationTests {
         private func client() -> OCIRegistryClient {
             OCIRegistryClient(session: MockURLProtocol.session(), credentials: { _ in OCIRegistryCredential() })
         }

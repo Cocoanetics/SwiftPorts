@@ -13,7 +13,7 @@ import ZstdKit
 @testable import GhCommand
 
 extension HTTPMockedNetworkTests {
-    @Suite struct OCIRegistryTests {
+    @Suite(.timeLimit(.minutes(1))) struct OCIRegistryTests {
         private func client(_ credential: OCIRegistryCredential = OCIRegistryCredential()) -> OCIRegistryClient {
             OCIRegistryClient(session: MockURLProtocol.session(), credentials: { _ in credential })
         }

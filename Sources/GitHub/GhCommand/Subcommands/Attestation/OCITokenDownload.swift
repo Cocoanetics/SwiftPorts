@@ -25,8 +25,12 @@ final class OCITokenDownload: NSObject, URLSessionDataDelegate, @unchecked Senda
         for request: URLRequest, session: URLSession, redirects: OCIRedirectPolicy
     ) async throws -> (Data, HTTPURLResponse) {
         let reader = OCITokenDownload(redirects: redirects)
-        let task = session.dataTask(with: request)
-        task.delegate = reader
+        // FoundationNetworking dispatches plain data-task callbacks through
+        // the session delegate, not URLSessionTask.delegate. Preserve the
+        // caller's transport configuration without invalidating its session.
+        let downloadSession = URLSession(configuration: session.configuration, delegate: reader, delegateQueue: nil)
+        defer { downloadSession.invalidateAndCancel() }
+        let task = downloadSession.dataTask(with: request)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let result: Result<Reply, Error>? = reader.lock.withLock {
