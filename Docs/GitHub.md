@@ -129,7 +129,11 @@ GitHub trusted roots come from their TUF repositories
 (`tuf-repo-cdn.sigstore.dev`, `tuf-repo.github.com`), starting from the same
 `root.json` anchors upstream embeds (`Sources/SigstoreKit/TrustedRootData/`)
 and cached for a day in gh's cache directory (`$XDG_CACHE_HOME/gh` or
-`~/.cache/gh`, under `.sigstore/root`), as upstream does. Like upstream, the
+`~/.cache/gh`, under `.sigstore/root`), as upstream does. As in sigstore-go
+v1.4.0 and go-tuf v2.4.2, the cached metadata is verified from those embedded
+anchors on every run, never from a cached `root.json`. Both anchors have
+expired (Public Good v14 on 2026-06-22, GitHub v3 on 2025-04-11), so gh and
+this port currently refresh online on every verification. Like upstream, the
 port bundles no trusted root to fall back on: when TUF fails (the repository
 can't be reached, or its metadata doesn't verify, rolls back or has
 expired), that instance's verifier is left out, and verification fails when
