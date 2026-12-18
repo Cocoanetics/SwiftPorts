@@ -100,6 +100,26 @@ extension HTTPMockedNetworkTests {
             _ = try await client(OCIRegistryCredential(identityToken: "refresh-token")).digest("registry.example/image")
         }
 
+        @Test(arguments: [200, 404, 500])
+        func limitsTokenBodiesInBothAuthenticationFlows(_ status: Int) async throws {
+            MockURLProtocol.handler = { request in
+                if request.url!.absoluteString.hasSuffix("/v2/") {
+                    return Self.response(request, 401, Data(), ["WWW-Authenticate":
+                        #"Bearer realm="https://auth.example/token",service="registry.example""#])
+                }
+                #expect(request.url!.host == "auth.example")
+                return Self.response(request, status, Data(repeating: 0x20, count: 65537))
+            }
+            for credential in [OCIRegistryCredential(), OCIRegistryCredential(identityToken: "refresh")] {
+                do {
+                    _ = try await client(credential).digest("registry.example/image")
+                    Issue.record("expected bounded token download to fail")
+                } catch let error as AttestationError {
+                    #expect(error.message == "failed to fetch remote image: token response exceeds 65536 bytes")
+                }
+            }
+        }
+
         @Test(arguments: ["UNAUTHORIZED", "DENIED"])
         func registryAuthErrors(_ code: String) async throws {
             MockURLProtocol.handler = { request in

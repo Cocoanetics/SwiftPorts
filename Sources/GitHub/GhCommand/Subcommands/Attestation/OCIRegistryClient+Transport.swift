@@ -99,7 +99,6 @@ extension OCIRegistryClient {
             // Token bodies can contain secrets. Report only status and registry codes.
             throw OCIRegistryFailure(url: url, status: response.statusCode, body: body)
         }
-        guard body.count <= 64 * 1024 else { throw AttestationError("token response exceeds 65536 bytes") }
         let token = try JSONValue.parse(body).objectValue
         let access = token?["access_token"]?.stringValue ?? ""
         let value = access.isEmpty ? token?["token"]?.stringValue ?? "" : access
@@ -136,6 +135,9 @@ extension OCIRegistryClient {
     ) async throws -> (Data, HTTPURLResponse) {
         try await Shell.authorize(request.url!)
         let policy = OCIRedirectPolicy(origin: request.url!, realmRegistry: realmRegistry, insecure: insecure)
+        if realmRegistry != nil {
+            return try await OCITokenDownload.data(for: request, session: session, redirects: policy)
+        }
         let (body, response) = try await session.data(for: request, delegate: policy)
         guard let http = response as? HTTPURLResponse else { throw AttestationError("invalid registry response") }
         return (body, http)
