@@ -64,7 +64,7 @@ public struct SSHSignature: Sendable {
         }
     }
 
-    private static func signedData(_ message: Data, namespace: String, hash: String) throws -> Data {
+    static func signedData(_ message: Data, namespace: String, hash: String) throws -> Data {
         let digest: Data
         switch hash {
         case "sha512": digest = Data(SHA512.hash(data: message))

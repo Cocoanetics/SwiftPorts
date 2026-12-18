@@ -69,6 +69,101 @@ sessions (PTY allocation, the shell channel, `SIGWINCH`/window-change, local
 raw-terminal mode) and encrypted `openssh-key-v1` identities — see
 [Phase 3](#phase-3-interactive-sessions--encrypted-keys-issue-115) below.
 
+## Supplied identities, ssh-agent server and external SSHSIG (issue #349)
+
+SSHKit keeps no Keychain code. A host hands it keys in one of two shapes.
+
+**Supplied identities, in process.** An `SSHIdentityProvider` is
+`@Sendable (host) async throws -> [SSHPrivateKey]`. It is asked once per
+connection, with the host as the caller named it (the `ssh_config` `Host`
+alias, before `HostName`). It can return, for example, a P-256 key read from a
+`kSecClassKey` item at connect time, through `SSHPrivateKey(p256Key:comment:)`.
+mainline swift-nio-ssh then signs with `NIOSSHPrivateKey(p256Key:)` unchanged.
+The provider is accepted in these places:
+
+- `SSHClient.connect(host:…configPath:…identityProvider:)`, also used by LFS
+  authentication;
+- `GitKitSSH.install(sshConfigPath:identityProvider:)` /
+  `GitKitSSHTransportProvider(sshConfigPath:identityProvider:)`;
+- the `ssh` port, through the task-local `SSHExecutable.identityProvider` that
+  an embedding host binds around the command.
+
+The lazy `SSHClient.connect(…identities:identitiesOnly:identityFiles:…)`
+takes them directly.
+
+Supplied keys are ordered as `sshconnect2.c`'s `pubkey_prepare` orders agent
+keys. Supplied keys whose public key an `IdentityFile` names come first (that
+file is dropped), then the other supplied keys, each group in the given order,
+then the remaining files. An `IdentityFile`'s public key comes from
+`file.pub`, a public key line, or the private file's public section. With
+`IdentitiesOnly yes`, only supplied keys that match an `IdentityFile` are
+offered.
+
+**External identities, for OpenSSH.** An `SSHExternalIdentity` has a P-256
+public key and a comment, and `sign(data)` returns an `SSHExternalSignature`:
+raw r‖s, or the X9.62 DER that
+`SecKeyCreateSignature(.ecdsaSignatureMessageX962SHA256)` returns. The private
+key never enters SSHKit. `InMemorySSHExternalIdentity` is for tests. Two APIs
+take these identities:
+
+- `SSHAgentServer`, a read-only `ssh-agent` (draft-miller-ssh-agent, OpenSSH
+  `PROTOCOL.agent`) on a Unix socket the caller names, for `/usr/bin/ssh`,
+  system git, SwiftPM and Xcode through `SSH_AUTH_SOCK` / `IdentityAgent`;
+- `SSHSignature(signing:namespace:identity:)`, which follows `sshsig.c`'s
+  `sshsig_sign_message` with an agent signer, as `ssh-keygen -Y sign -f key.pub`
+  signs through an agent: SHA-512 message hash. The existing `verify` checks
+  P-256 SSHSIG from the real tool.
+
+```swift
+let agent = try await SSHAgentServer.start(socketPath: socketPath) { try await host.identities() }
+// SSH_AUTH_SOCK=socketPath ssh-add -L / ssh / ssh-keygen -Y sign -f key.pub …
+await agent.stop()
+```
+
+Agent behaviour follows [`ssh-agent.c`](https://github.com/openssh/openssh-portable/blob/73c1399/ssh-agent.c):
+
+- `SSH_AGENTC_REQUEST_IDENTITIES` answers `SSH_AGENT_IDENTITIES_ANSWER`. The
+  identities closure is asked on every request.
+- `SSH_AGENTC_SIGN_REQUEST` answers `SSH_AGENT_SIGN_RESPONSE` with an
+  `ecdsa-sha2-nistp256` signature (RFC 5656 §3.1.2: mpint r, mpint s). The
+  `SSH_AGENT_RSA_SHA2_*` flags are ignored, as `agent_decode_alg` ignores them
+  for ECDSA. A malformed request, an unknown key or a failed signature answers
+  `SSH_AGENT_FAILURE`.
+- Every other message, adding or removing keys, lock and extensions included,
+  answers `SSH_AGENT_FAILURE` and keeps the connection open.
+- `process_message` framing: nothing is parsed until 5 bytes have arrived. A
+  length over `AGENT_MAX_LEN` (256 KiB), or an empty message, closes the
+  connection.
+- `handle_socket_read`: a peer whose `getpeereid` uid is neither 0 nor the
+  agent's own is disconnected. Darwin reads that uid with `LOCAL_PEERCRED`,
+  Linux and Android with `SO_PEERCRED`.
+
+The socket hygiene comes from the issue rather than from `ssh-agent`. The
+socket is mode `0600`, set with `chmod` after `bind` because a process-wide
+`umask` would race other threads. Its directory must be mode `0700`: a missing
+directory is created and later removed by `stop()`, and an existing one must
+be ours and closed to group and others. A stale socket at the path is
+replaced, while a non-socket file there fails the start. `stop()` closes every
+connection and unlinks the socket. While no request is being answered, a
+connection has `idleTimeout` (default 30 s) to deliver its next complete
+request. Signing is never cut off, so a slow Keychain prompt still finishes.
+Nothing logs request data. The server is unavailable on Windows.
+
+Tests:
+
+- A throwaway `sshd` accepts an in-memory P-256 identity through a GitKitSSH
+  fetch, `SSHClient` and `ssh`, with `IdentitiesOnly` admitting and excluding
+  keys as `pubkey_prepare` does.
+- `ssh-add -L` lists the agent's key, `ssh -o IdentityAgent=…` logs in, and
+  `ssh-keygen -Y sign` through the agent verifies with both OpenSSH and
+  SSHKit.
+- `ssh-keygen -Y verify -n git` accepts external-identity SSHSIG output.
+- CryptoKit verifies agent signatures, raw and DER.
+- A wrong uid (skipped as root), an oversized or an empty message, and an
+  idle timeout all close the connection.
+- The socket and directory have the right modes, and stale-socket and
+  open-directory handling work.
+
 ## Module layout
 
 ```

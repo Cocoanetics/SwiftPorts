@@ -39,6 +39,20 @@ fingerprints (`-l`), and SSHSIG `-Y sign / verify / find-principals /
 check-novalidate`. Registered in `SwiftPortsCommands`. Agent signing,
 certificates, RSA and binary KRL revocations remain unsupported.
 
+Issue #349 adds two ways for a host to hand SSHKit keys without key files:
+- **Supplied identities.** An `SSHIdentityProvider` (per host →
+  `[SSHPrivateKey]`, e.g. `SSHPrivateKey(p256Key:)`) feeds `SSHClient.connect`,
+  `GitKitSSH.install(identityProvider:)` and the `ssh` port
+  (`SSHExecutable.identityProvider`). Keys are ordered like OpenSSH's
+  `pubkey_prepare` orders agent keys, and `IdentitiesOnly` is honored.
+- **External identities.** `SSHExternalIdentity` (P-256 public key, comment,
+  `sign(data)`) never hands SSHKit the private key. It backs `SSHAgentServer`,
+  a read-only `ssh-agent` on a Unix socket for system OpenSSH, and
+  `SSHSignature(signing:namespace:identity:)` for SSHSIG.
+
+SSHKit has no Keychain code, and `InMemorySSHExternalIdentity` is for tests.
+The agent server is not available on Windows. See Docs/SSH.md.
+
 `SSHTestSupport` (library product, `Tests/SSHTestSupport`, macOS/Linux,
 dropped on Android like `GitLFSTestSupport`) is the shared throwaway-`sshd`
 fixture: `ThrowawaySSHD.start(authorizingPublicKeyPath:)` / `stop()` (nil when

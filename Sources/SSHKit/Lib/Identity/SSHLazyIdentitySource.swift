@@ -19,15 +19,22 @@ import ShellKit
 /// resolve against `Shell.processDefault` — an embedder's app container on iOS, the host user's
 /// real `~/.ssh` on macOS — instead of the shell the command runs in.
 final class SSHLazyIdentitySource: @unchecked Sendable {
+    private let identities: [NIOSSHPrivateKey]
     private let paths: [String]
     private let passphrasePrompt: IdentityLoader.PassphrasePrompt
     private let shell: Shell
     private let lock = NSLock()
+    private var nextIdentityIndex = 0
     private var nextPathIndex = 0
 
+    /// - parameter identities: keys already in hand, offered before any path.
     /// - parameter shell: the shell identity paths resolve and authorize against; defaults to the
     ///   caller's `Shell.current`, evaluated at the call site.
-    init(paths: [String], passphrasePrompt: @escaping IdentityLoader.PassphrasePrompt, shell: Shell = .current) {
+    init(
+        identities: [NIOSSHPrivateKey] = [], paths: [String],
+        passphrasePrompt: @escaping IdentityLoader.PassphrasePrompt, shell: Shell = .current
+    ) {
+        self.identities = identities
         self.paths = paths
         self.passphrasePrompt = passphrasePrompt
         self.shell = shell
@@ -41,6 +48,9 @@ final class SSHLazyIdentitySource: @unchecked Sendable {
     }
 
     private func nextInBoundShell() async throws -> NIOSSHPrivateKey? {
+        if let identity = self.claimNextIdentity() {
+            return identity
+        }
         while let path = self.claimNextPath() {
             let url = Shell.resolve(SSHPath.expandingTilde(path))
             try await Shell.authorize(url)
@@ -54,6 +64,16 @@ final class SSHLazyIdentitySource: @unchecked Sendable {
             }
         }
         return nil
+    }
+
+    private func claimNextIdentity() -> NIOSSHPrivateKey? {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        guard self.nextIdentityIndex < self.identities.count else {
+            return nil
+        }
+        defer { self.nextIdentityIndex += 1 }
+        return self.identities[self.nextIdentityIndex]
     }
 
     /// Atomically claims the next not-yet-tried path, or `nil` once exhausted. A plain

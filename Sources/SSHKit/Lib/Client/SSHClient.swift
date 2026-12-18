@@ -99,18 +99,25 @@ public final class SSHClient: @unchecked Sendable {
     /// that authenticates. Matches `ssh(1)`'s own `pubkey_prepare`/`userauth_pubkey` timing
     /// (`sshconnect2.c`): unlike the `identities:` overload above, a passphrase prompt here can
     /// never happen for an unreachable host, a rejected host key, or an identity the connection
-    /// never actually needed to try (issue #115).
+    /// never actually needed to try (issue #115). `identities`, already in hand, are ordered with
+    /// the files (and filtered by `identitiesOnly`) as ``SSHIdentityProvider`` describes.
     public static func connect(
         host: String,
         port: Int,
         username: String,
+        identities: [SSHPrivateKey] = [],
+        identitiesOnly: Bool = false,
         identityFiles: [String],
         passphrasePrompt: @escaping IdentityLoader.PassphrasePrompt = SSHPassphrasePrompt.readFromTTY(path:),
         knownHosts: KnownHostsStore,
         userKnownHostsFilePath: String? = nil,
         strictHostKeyChecking: SSHStrictHostKeyChecking = .ask
     ) async throws -> SSHClient {
-        let identitySource = SSHLazyIdentitySource(paths: identityFiles, passphrasePrompt: passphrasePrompt)
+        let prepared = try await SSHIdentityOrder.prepare(
+            identities: identities, identityFiles: identityFiles, identitiesOnly: identitiesOnly)
+        let identitySource = SSHLazyIdentitySource(
+            identities: prepared.identities.map(\.nioKey), paths: prepared.identityFiles,
+            passphrasePrompt: passphrasePrompt)
         return try await self.connect(
             host: host,
             port: port,

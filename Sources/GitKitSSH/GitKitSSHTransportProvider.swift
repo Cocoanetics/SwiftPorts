@@ -20,10 +20,13 @@ public struct GitKitSSHTransportProvider: GitSSHTransportProvider {
 
     /// - parameter sshConfigPath: defaults to `~/.ssh/config`, exactly
     ///   like `ssh(1)` with no `-F`.
-    public init(sshConfigPath: String = "~/.ssh/config") {
+    /// - parameter identityProvider: identities for the remote's host, as
+    ///   the git URL names it, offered as `SSHIdentityProvider` describes.
+    public init(sshConfigPath: String = "~/.ssh/config", identityProvider: SSHIdentityProvider? = nil) {
         self.connect = { host, port, user, remoteCommand in
             try await Self.connect(
-                host: host, port: port, user: user, remoteCommand: remoteCommand, sshConfigPath: sshConfigPath)
+                host: host, port: port, user: user, remoteCommand: remoteCommand, sshConfigPath: sshConfigPath,
+                identityProvider: identityProvider)
         }
     }
 
@@ -52,11 +55,12 @@ public struct GitKitSSHTransportProvider: GitSSHTransportProvider {
         port: Int?,
         user: String?,
         remoteCommand: String,
-        sshConfigPath: String
+        sshConfigPath: String,
+        identityProvider: SSHIdentityProvider?
     ) async throws -> any GitKitSSHSession {
         // Both steps end promptly on cancellation: SSHKit closes the socket.
         let client = try await SSHClient.connect(
-            host: host, port: port, user: user, configPath: sshConfigPath)
+            host: host, port: port, user: user, configPath: sshConfigPath, identityProvider: identityProvider)
 
         do {
             let exec = try await client.exec(remoteCommand)

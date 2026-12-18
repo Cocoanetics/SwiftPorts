@@ -1613,6 +1613,8 @@ let package = Package(
             name: "SSHTests",
             dependencies: [
                 .target(name: "SSHCommand", condition: .when(platforms: commandTestPlatforms)),
+                // The throwaway `sshd` for the supplied-identity login (issue #349).
+                "SSHKit", "SSHTestSupport",
                 "SwiftPortsTestSupport",
                 .product(name: "ShellKit", package: "ShellKit"),
             ]

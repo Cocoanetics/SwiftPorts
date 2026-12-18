@@ -19,6 +19,11 @@ public struct SSHPrivateKey: Sendable {
         self.comment = comment
     }
 
+    /// A P-256 key the caller already holds, e.g. one read from a Keychain item at connect time.
+    public init(p256Key key: P256.Signing.PrivateKey, comment: String = "") {
+        self.init(.p256(key), comment: comment)
+    }
+
     public init(openSSHFile text: String, passphrase: String = "") throws {
         self = try OpenSSHPrivateKeyFile.parse(text, path: "", passphrase: passphrase)
     }
@@ -49,9 +54,7 @@ public struct SSHPrivateKey: Sendable {
             writer.string("ssh-ed25519")
             writer.string(key.publicKey.rawRepresentation)
         case .p256(let key):
-            writer.string("ecdsa-sha2-nistp256")
-            writer.string("nistp256")
-            writer.string(key.publicKey.x963Representation)
+            return SSHPublicKey(p256: key.publicKey)
         case .p384(let key):
             writer.string("ecdsa-sha2-nistp384")
             writer.string("nistp384")
@@ -76,7 +79,8 @@ public struct SSHPrivateKey: Sendable {
         return writer.bytes
     }
 
-    private static func ecSignature(_ raw: Data) -> [UInt8] {
+    /// RFC 5656 §3.1.2's `ecdsa_signature_blob`: mpint r, mpint s from CryptoKit's raw r‖s.
+    static func ecSignature(_ raw: Data) -> [UInt8] {
         var writer = SSHWireWriter()
         writer.mpint(raw.prefix(raw.count / 2))
         writer.mpint(raw.suffix(raw.count / 2))
