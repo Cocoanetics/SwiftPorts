@@ -9,25 +9,39 @@ final class OCIRedirectPolicy: NSObject, URLSessionTaskDelegate {
     let origin: URL
     let realmRegistry: String?
     let insecure: Bool
+    private let sandbox: Sandbox?
 
     init(origin: URL, realmRegistry: String?, insecure: Bool) {
         self.origin = origin
         self.realmRegistry = realmRegistry
         self.insecure = insecure
+        // URLSession invokes delegates outside the caller's task-local shell.
+        self.sandbox = Shell.current.sandbox
     }
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? {
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let authorization = task.currentRequest?.value(forHTTPHeaderField: "Authorization")
+        Task { completionHandler(await redirectedRequest(request, authorization: authorization)) }
+    }
+
+    private func redirectedRequest(_ request: URLRequest, authorization: String?) async -> URLRequest? {
         guard let url = request.url else { return nil }
-        do { try await Shell.authorize(url) } catch { return nil }
+        do { try await sandbox?.authorize(url) } catch { return nil }
         if let realmRegistry {
             guard (try? Self.validateRealm(url, registry: realmRegistry, insecure: insecure)) != nil else { return nil }
         } else if url.host != origin.host, Self.isPrivateAddress(url.host ?? "") { return nil }
         var safe = request
         if url.host != origin.host || url.port != origin.port || url.scheme != origin.scheme {
             safe.setValue(nil, forHTTPHeaderField: "Authorization")
+        } else {
+            // Darwin strips this from proposed redirects even on the same origin.
+            // Read the preceding request, not the original, so a cross-origin
+            // hop permanently drops credentials even if the chain returns here.
+            safe.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
         return safe
     }

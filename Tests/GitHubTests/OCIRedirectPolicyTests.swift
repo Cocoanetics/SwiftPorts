@@ -26,8 +26,10 @@ import Testing
         defer { task.cancel(); session.invalidateAndCancel() }
         let response = HTTPURLResponse(url: origin, statusCode: 302, httpVersion: nil, headerFields: nil)!
         let policy = OCIRedirectPolicy(origin: origin, realmRegistry: nil, insecure: false)
-        let redirected = await policy.urlSession(session, task: task, willPerformHTTPRedirection: response,
-                                                newRequest: URLRequest(url: url))
+        let redirected = await withCheckedContinuation { continuation in
+            policy.urlSession(session, task: task, willPerformHTTPRedirection: response,
+                              newRequest: URLRequest(url: url)) { continuation.resume(returning: $0) }
+        }
         #expect(redirected == nil)
     }
 

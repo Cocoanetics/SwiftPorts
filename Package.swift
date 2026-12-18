@@ -1260,6 +1260,9 @@ let package = Package(
             name: "GitHubTests",
             dependencies: [
                 "SwiftPortsTestSupport",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
                 "GitHub", "ForgeKit", .product(name: "ShellKit", package: "ShellKit"),
                 "JqKit", "Lz4Kit", "TarKit", "XzKit", "ZipKit", "SigstoreKit", "GzipKit",
                 .target(name: "ZstdKit", condition: .when(platforms: [.macOS, .linux, .windows])),

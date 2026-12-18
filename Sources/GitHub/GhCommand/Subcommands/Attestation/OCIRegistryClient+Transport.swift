@@ -138,7 +138,9 @@ extension OCIRegistryClient {
         if realmRegistry != nil {
             return try await OCITokenDownload.data(for: request, session: session, redirects: policy)
         }
-        let (body, response) = try await session.data(for: request, delegate: policy)
+        let transport = URLSession(configuration: session.configuration, delegate: policy, delegateQueue: nil)
+        defer { transport.invalidateAndCancel() }
+        let (body, response) = try await transport.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AttestationError("invalid registry response") }
         return (body, http)
     }

@@ -82,9 +82,11 @@ final class OCITokenDownload: NSObject, URLSessionDataDelegate, @unchecked Senda
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? {
-        await redirects.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request)
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        redirects.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request,
+                             completionHandler: completionHandler)
     }
 
     private func finish(_ result: Result<Reply, Error>, cancelling task: URLSessionTask? = nil) {
