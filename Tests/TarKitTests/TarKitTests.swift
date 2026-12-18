@@ -1,10 +1,11 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import TarKit
 
 @Suite struct TarKitTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("tarkit-test-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

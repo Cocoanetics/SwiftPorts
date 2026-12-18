@@ -2,13 +2,14 @@
 import Foundation
 import SSHTestSupport
 import Testing
+import SwiftPortsTestSupport
 
 /// The public surface downstream test targets link through the `SSHTestSupport` product
 /// (issue #292). Skips the daemon-backed checks when no system `sshd` is available.
 @Suite("ThrowawaySSHD")
 struct ThrowawaySSHDTests {
     private func tmp(_ label: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(label)-\(UUID().uuidString)")
+        TestTemporaryDirectory.root.appendingPathComponent("\(label)-\(UUID().uuidString)")
     }
 
     @Test func knownHostsLineBracketsNonDefaultPorts() throws {

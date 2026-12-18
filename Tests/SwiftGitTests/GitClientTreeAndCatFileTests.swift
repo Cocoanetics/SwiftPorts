@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("GitClient.lsTree + cat-file")
@@ -36,7 +37,7 @@ struct GitClientTreeAndCatFileTests {
     }
 
     private func makeRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("Tree-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)

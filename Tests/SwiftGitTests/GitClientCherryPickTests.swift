@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ForgeKit
 @testable import SwiftGit
 
@@ -15,7 +16,7 @@ struct GitClientCherryPickTests {
 
     private func makeRepoForCherryPick() throws -> URL {
         // Two divergent branches: main (just init), feature (init + b.txt).
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("CherryPickTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)

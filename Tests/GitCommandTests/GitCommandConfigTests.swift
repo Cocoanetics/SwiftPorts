@@ -5,6 +5,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ArgumentParser
 import ShellKit
 import SwiftGit
@@ -26,7 +27,7 @@ protocol ConfigTestHelpers {}
 
 extension ConfigTestHelpers {
     func makeRoot() throws -> ConfigFixture {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigOutside-\(UUID().uuidString)")
         let home = root.appendingPathComponent("home"), work = root.appendingPathComponent("work")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)

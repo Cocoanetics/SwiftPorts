@@ -2,6 +2,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ArgumentParser
 import ShellKit
 @testable import GitCommand
@@ -64,7 +65,7 @@ struct GitCommandMergeMessageTests {
     }
 
     private func root() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("MergeMessage-\(UUID())")
+        let dir = TestTemporaryDirectory.root.appendingPathComponent("MergeMessage-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

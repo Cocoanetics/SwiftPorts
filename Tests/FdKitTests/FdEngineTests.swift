@@ -2,6 +2,7 @@ import Foundation
 import RipgrepKit
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import FdKit
 
 /// Engine-level smoke tests against `Fd.run`. These cover the walker
@@ -444,7 +445,7 @@ import Testing
     // MARK: - Helpers
 
     private func makeTree(_ tree: [String: String]) throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("fd-engine-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(at: root,

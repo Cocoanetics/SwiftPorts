@@ -5,11 +5,12 @@
 
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import XzKit
 
 @Suite struct XzKitTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("xzkit-test-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

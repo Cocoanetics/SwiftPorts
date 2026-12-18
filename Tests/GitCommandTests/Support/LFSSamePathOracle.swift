@@ -6,6 +6,7 @@ import Foundation
 import ShellKit
 import ShellCommandKit
 import Testing
+import SwiftPortsTestSupport
 import GitCommand
 import SwiftGit
 
@@ -47,7 +48,7 @@ struct LFSSamePathOracle {
     }
 
     init() throws {
-        root = FileManager.default.temporaryDirectory
+        root = TestTemporaryDirectory.root
             .appendingPathComponent("LFSSame-\(UUID().uuidString.prefix(8))")
             .resolvingSymlinksInPath()
         home = root.appendingPathComponent("home", isDirectory: true)

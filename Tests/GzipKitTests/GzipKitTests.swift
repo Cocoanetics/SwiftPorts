@@ -1,10 +1,11 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import GzipKit
 
 @Suite struct GzipKitTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("gzipkit-test-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

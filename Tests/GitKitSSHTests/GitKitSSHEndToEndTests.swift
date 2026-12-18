@@ -11,6 +11,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import GitKit
 import GitKitSSH
 import ForgeKit
@@ -27,7 +28,7 @@ struct GitKitSSHEndToEndTests {
     }
 
     private func tmp(_ label: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(label)-\(UUID().uuidString)")
+        TestTemporaryDirectory.root.appendingPathComponent("\(label)-\(UUID().uuidString)")
     }
 
     @discardableResult

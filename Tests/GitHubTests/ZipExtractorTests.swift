@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ZipKit
 @testable import GitHub
 
@@ -9,7 +10,7 @@ import ZipKit
     /// `Process` or any external binary — proves the in-process path
     /// works end-to-end on the host platform.
     @Test func extractsInMemoryArchive() async throws {
-        let workDir = FileManager.default.temporaryDirectory
+        let workDir = TestTemporaryDirectory.root
             .appendingPathComponent("swiftgh-zip-build-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(
@@ -36,7 +37,7 @@ import ZipKit
             options: CreateOptions(recursive: true))
         let zipData = try Data(contentsOf: archiveURL)
 
-        let dest = FileManager.default.temporaryDirectory
+        let dest = TestTemporaryDirectory.root
             .appendingPathComponent("swiftgh-zip-test-\(UUID().uuidString)",
                                     isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dest) }

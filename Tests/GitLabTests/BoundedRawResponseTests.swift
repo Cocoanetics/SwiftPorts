@@ -12,9 +12,10 @@ struct BoundedRawResponseTests {
     private static let chunk = Data(repeating: 0x61, count: 64 * 1_024)
 
     private func client(
-        defaultHeaders: [String: String] = [:], _ handler: @escaping StreamingURLProtocol.Handler
+        defaultHeaders: [String: String] = [:], holdingAfterFirstChunk: Bool = false,
+        _ handler: @escaping StreamingURLProtocol.Handler
     ) -> APIClient {
-        StreamingURLProtocol.reset(handler)
+        StreamingURLProtocol.reset(handler, holdingAfterFirstChunk: holdingAfterFirstChunk)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StreamingURLProtocol.self]
         if !defaultHeaders.isEmpty { configuration.httpAdditionalHeaders = defaultHeaders }
@@ -39,7 +40,12 @@ struct BoundedRawResponseTests {
 
     @Test func announcedLengthOverTheLimitFailsBeforeReading() async throws {
         let length = 64 * 64 * 1_024
-        let api = client { _ in (200, ["Content-Length": "\(length)"], Array(repeating: Self.chunk, count: 64)) }
+        // corelibs Foundation ignores the response disposition, so there the
+        // client cancels on the first chunk: the protocol waits for that
+        // verdict instead of racing a busy delegate queue with the rest.
+        let api = client(holdingAfterFirstChunk: true) { _ in
+            (200, ["Content-Length": "\(length)"], Array(repeating: Self.chunk, count: 64))
+        }
         await #expect {
             _ = try await api.raw(method: .get, path: "projects/1/jobs/2/artifacts/big.log",
                                   maxResponseBytes: 256 * 1_024)
@@ -47,7 +53,7 @@ struct BoundedRawResponseTests {
             guard case APIError.responseTooLarge(let limit, let expected, _) = error else { return false }
             return limit == 256 * 1_024 && expected == length
         }
-        #expect(StreamingURLProtocol.delivered < 64)
+        #expect(StreamingURLProtocol.delivered <= 1)
     }
 
     @Test func headResponseIsNotRefusedForTheGetBodyItAnnounces() async throws {
@@ -413,22 +419,27 @@ struct BoundedRawResponseTests {
 
 /// Sends its body chunk by chunk from another queue, and stops once the task
 /// is cancelled, so a test can tell how much a cancelled transfer received.
-/// A 3xx arrives as a plain response, as a session that follows no redirect
-/// itself receives it.
+/// Holding after the first chunk, it waits (up to 10 s) for the task to stop
+/// before sending more, the way a socket's back-pressure would, so a test of
+/// an early refusal doesn't race the client's delegate queue. A 3xx arrives
+/// as a plain response, as a session that follows no redirect itself
+/// receives it.
 final class StreamingURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) -> (Int, [String: String], [Data])
 
     private struct State {
         var handler: Handler?
+        var holdsAfterFirstChunk = false
         var delivered = 0
         var requests: [Seen] = []
     }
 
     private static let state = TestLockedBox(State())
     private let stopped = TestLockedBox(false)
+    private let stopSignal = DispatchSemaphore(value: 0)
 
-    static func reset(_ handler: @escaping Handler) {
-        state.withLock { $0 = State(handler: handler) }
+    static func reset(_ handler: @escaping Handler, holdingAfterFirstChunk: Bool = false) {
+        state.withLock { $0 = State(handler: handler, holdsAfterFirstChunk: holdingAfterFirstChunk) }
     }
 
     static var delivered: Int { state.withLock { $0.delivered } }
@@ -451,7 +462,7 @@ final class StreamingURLProtocol: URLProtocol {
 
     override func startLoading() {
         let request = request
-        let handler = Self.state.withLock { state in
+        let (handler, holds) = Self.state.withLock { state in
             state.requests.append(Seen(
                 host: request.url?.host, method: request.httpMethod,
                 authorization: request.value(forHTTPHeaderField: "Authorization"),
@@ -461,7 +472,7 @@ final class StreamingURLProtocol: URLProtocol {
                 contentLength: request.value(forHTTPHeaderField: "Content-Length"),
                 contentEncoding: request.value(forHTTPHeaderField: "Content-Encoding"),
                 transferEncoding: request.value(forHTTPHeaderField: "Transfer-Encoding")))
-            return state.handler
+            return (state.handler, state.holdsAfterFirstChunk)
         }
         guard let handler, let url = request.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
@@ -474,11 +485,15 @@ final class StreamingURLProtocol: URLProtocol {
         let delivery = Delivery(loader: self)
         DispatchQueue.global().async {
             let loader = delivery.loader
-            for chunk in chunks {
+            for (index, chunk) in chunks.enumerated() {
                 if loader.stopped.withLock({ $0 }) { return }
                 loader.client?.urlProtocol(loader, didLoad: chunk)
                 Self.state.withLock { $0.delivered += 1 }
-                Thread.sleep(forTimeInterval: 0.002)
+                if holds, index == 0 {
+                    _ = loader.stopSignal.wait(timeout: .now() + 10)
+                } else {
+                    Thread.sleep(forTimeInterval: 0.002)
+                }
             }
             if !loader.stopped.withLock({ $0 }) { loader.client?.urlProtocolDidFinishLoading(loader) }
         }
@@ -494,6 +509,7 @@ final class StreamingURLProtocol: URLProtocol {
 
     override func stopLoading() {
         stopped.withLock { $0 = true }
+        stopSignal.signal()
     }
 }
 

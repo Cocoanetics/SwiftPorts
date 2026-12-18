@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ForgeKit
 @testable import SwiftGit
 
@@ -17,7 +18,7 @@ struct GitClientMergeTests {
     /// commit (trunk.txt), `feature` ahead by another (feat.txt). Both
     /// rooted at the same initial commit.
     private func makeDivergentRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("MergeTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -40,7 +41,7 @@ struct GitClientMergeTests {
     /// Linear repo: `feature` is one commit ahead of `main` from the
     /// same root. Used for fast-forward tests.
     private func makeLinearRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("MergeTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -148,7 +149,7 @@ struct GitClientMergeTests {
     @Test("conflict surfaces conflicted paths and leaves index conflicted")
     func conflictPath() async throws {
         // Build a conflict scenario: both branches modify the same line.
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("MergeTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -182,7 +183,7 @@ struct GitClientMergeTests {
 
     @Test("mergeContinue commits staged conflict resolution")
     func mergeContinue() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("MergeTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)

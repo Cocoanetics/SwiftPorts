@@ -18,6 +18,7 @@
 #if os(macOS)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import CGitKit
 import ShellKit
 @testable import SwiftGit
@@ -104,7 +105,7 @@ struct Tier2EnvBridgeTests {
         // gets the option-block applied. We exercise it by opening a
         // GitClient and reading localBranches (which routes through
         // withRepository).
-        let scratchHome = FileManager.default.temporaryDirectory
+        let scratchHome = TestTemporaryDirectory.root
             .appendingPathComponent("tier2-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: scratchHome, withIntermediateDirectories: true)
@@ -140,7 +141,7 @@ struct Tier2EnvBridgeTests {
     // MARK: - Helpers
 
     private func makeTempRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("tier2-bridge-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)

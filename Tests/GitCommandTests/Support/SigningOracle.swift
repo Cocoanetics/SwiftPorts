@@ -4,6 +4,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ArgumentParser
 import ShellKit
 @testable import GitCommand
@@ -125,7 +126,7 @@ extension SigningOracle {
     }
 
     func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Signing-\(UUID().uuidString)")
+        let root = TestTemporaryDirectory.root.appendingPathComponent("Signing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }

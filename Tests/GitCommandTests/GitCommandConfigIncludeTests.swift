@@ -5,6 +5,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ShellKit
 import SwiftGit
 @testable import GitCommand
@@ -75,7 +76,7 @@ struct GitCommandConfigIncludeTests: ConfigTestHelpers {
         let fixture = try makeRoot()
         let (root, home, work) = (fixture.root, fixture.home, fixture.work)
         defer { try? FileManager.default.removeItem(at: root) }
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigOutside-inc-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outside) }
@@ -147,7 +148,7 @@ struct GitCommandConfigIncludeTests: ConfigTestHelpers {
         let fixture = try makeRoot()
         let (root, home, work) = (fixture.root, fixture.home, fixture.work)
         defer { try? FileManager.default.removeItem(at: root) }
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigOutside-repo-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outside) }
@@ -184,7 +185,7 @@ struct GitCommandConfigIncludeTests: ConfigTestHelpers {
         defer { try? FileManager.default.removeItem(at: root) }
         try "[a]\n\tb = home\n".write(
             to: home.appendingPathComponent(".gitconfig"), atomically: true, encoding: .utf8)
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigOutside-xdg-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outside) }

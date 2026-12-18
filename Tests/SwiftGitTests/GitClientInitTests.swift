@@ -1,12 +1,13 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("GitClient.initRepository")
 struct GitClientInitTests {
 
     private func tmpDir() -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemporaryDirectory.root
             .appendingPathComponent("InitRepo-\(UUID().uuidString)")
     }
 

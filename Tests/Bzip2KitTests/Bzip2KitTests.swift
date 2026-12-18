@@ -5,11 +5,12 @@
 
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import Bzip2Kit
 
 @Suite struct Bzip2KitTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("bzip2kit-test-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

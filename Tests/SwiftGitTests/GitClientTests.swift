@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ForgeKit
 @testable import SwiftGit
 
@@ -17,7 +18,7 @@ struct GitClientTests {
     // command-line `git` binary (so we don't depend on libgit2's init
     // path in the test), then exercise the libgit2-backed reads.
     private func makeFixtureRepo(withCommit: Bool = true) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("GitClientTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -134,7 +135,7 @@ struct GitClientTests {
     @Test("fetch prunes stale remote-tracking branches only when requested")
     func fetchPrune() async throws {
         let source = try makeFixtureRepo()
-        let clone = FileManager.default.temporaryDirectory
+        let clone = TestTemporaryDirectory.root
             .appendingPathComponent("GitClientFetchPrune-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: source) }
         defer { try? FileManager.default.removeItem(at: clone) }
@@ -165,7 +166,7 @@ struct GitClientTests {
     @Test("fetch honors configured pruning when no option is specified")
     func fetchConfiguredPrune() async throws {
         let source = try makeFixtureRepo()
-        let clone = FileManager.default.temporaryDirectory
+        let clone = TestTemporaryDirectory.root
             .appendingPathComponent("GitClientConfiguredPrune-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: source) }
         defer { try? FileManager.default.removeItem(at: clone) }

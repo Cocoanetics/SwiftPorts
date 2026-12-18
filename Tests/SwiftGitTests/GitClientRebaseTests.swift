@@ -7,6 +7,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ForgeKit
 @testable import SwiftGit
 
@@ -43,7 +44,7 @@ struct GitClientRebaseTests {
     /// advanced by `feat1`+`feat2`. Both branched off the same root.
     /// Working dir left checked-out to feature.
     private func makeDivergentRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("RebaseTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -97,7 +98,7 @@ struct GitClientRebaseTests {
 
     @Test("alreadyUpToDate when feature has no commits past upstream")
     func alreadyUpToDate() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("RebaseTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -120,7 +121,7 @@ struct GitClientRebaseTests {
 
     @Test("conflict surfaces commit info, paths, and persists rebase state")
     func conflictPath() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("RebaseTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -156,7 +157,7 @@ struct GitClientRebaseTests {
     @Test("rebaseAbort wipes an in-progress conflicting rebase")
     func abortAfterConflict() async throws {
         // Re-use the conflict scenario, then abort and verify state.
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("RebaseTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)
@@ -192,7 +193,7 @@ struct GitClientRebaseTests {
     func skipDropsCommit() async throws {
         // Conflict on commit #1, clean commit #2 follows. Skip should
         // discard #1 and apply #2.
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("RebaseTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try runGit(["init", "-b", "main"], in: dir)

@@ -1,6 +1,7 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import Sqlite3Shell
 @testable import SQLiteKit
 
@@ -118,7 +119,7 @@ import Testing
 
     /// Creates a unique temp directory removed at the end of `body`.
     private func withTempDir(_ body: (URL) async throws -> Void) async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemporaryDirectory.root
             .appendingPathComponent("sqlite3-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -549,7 +550,7 @@ import Testing
         // A rooted sandbox confines ATTACH the same way it confines the db
         // file / .read / .open: a path outside the root is denied, one inside
         // is allowed. (No -safe here — this is the always-on sandbox gate.)
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("sqlite-attach-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

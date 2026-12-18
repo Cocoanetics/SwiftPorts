@@ -3,6 +3,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import ArgumentParser
 import ShellKit
 import SwiftGit
@@ -169,7 +170,7 @@ struct GitCommandConfigFileTests: ConfigTestHelpers {
     func environmentFileIsAuthorized() async throws {
         let fixture = try makeRoot()
         let (root, home, work) = (fixture.root, fixture.home, fixture.work)
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigOutside-escape-\(UUID().uuidString).cfg")
         try "[a]\n\tb = secret\n".write(to: outside, atomically: true, encoding: .utf8)
         defer {
@@ -229,7 +230,7 @@ struct GitCommandConfigFileTests: ConfigTestHelpers {
     func homeConfigIsAuthorized() async throws {
         let fixture = try makeRoot()
         let (root, home, work) = (fixture.root, fixture.home, fixture.work)
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigOutside-home-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         defer {

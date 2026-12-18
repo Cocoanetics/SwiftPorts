@@ -2,6 +2,7 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import SSHCommand
 
 @Suite("ssh executable diagnostics")
@@ -40,7 +41,7 @@ struct SSHExecutableTests {
 
     @Test("an explicitly selected missing config is fatal")
     func missingExplicitConfig() async {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = TestTemporaryDirectory.root
             .appendingPathComponent("missing-ssh-config-\(UUID().uuidString)").path
         let stdout = OutputSink()
         let stderr = OutputSink()

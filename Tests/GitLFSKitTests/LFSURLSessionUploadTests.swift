@@ -2,6 +2,7 @@
 import Foundation
 import GitLFSTestSupport
 import Testing
+import SwiftPortsTestSupport
 @testable import GitLFSKit
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -14,7 +15,7 @@ struct LFSURLSessionUploadTests {
     func upload(kind: String, status: Int) async throws {
         let bytes = Data(repeating: 0x61, count: 1_000_000)
         let oid = LFSServerRepository.oid(bytes)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = TestTemporaryDirectory.root.appendingPathComponent(UUID().uuidString)
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         try await LFSTestServer.withServer { server in

@@ -6,17 +6,20 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import ShellKit
+import SwiftPortsTestSupport
 
 struct IsolatedGitHost: Sendable {
     let home: URL
     let xdgConfigHome: URL
     let globalConfig: URL
+    /// Removed when the last copy of this host goes.
+    private let directory: ScopedTemporaryDirectory
 
     /// Makes the directories and an empty (or `config`-filled) global
     /// config under a fresh temporary root.
     init(globalConfig config: String = "") {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("GitHost-\(UUID().uuidString)")
+        directory = ScopedTemporaryDirectory(name: "GitHost-\(UUID().uuidString)")
+        let root = directory.url
         home = root.appendingPathComponent("home", isDirectory: true)
         xdgConfigHome = root.appendingPathComponent("xdg", isDirectory: true)
         // libgit2 finds the global config as `$HOME/.gitconfig`; git is told the same file.

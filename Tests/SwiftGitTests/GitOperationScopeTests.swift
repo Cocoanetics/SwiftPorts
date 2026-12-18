@@ -2,6 +2,7 @@ import Foundation
 import GitKit
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("Repository operation scope", .serialized)
@@ -30,7 +31,7 @@ struct GitOperationScopeTests {
 
     @Test("GitClient clone and worktreeAdd apply effective config before initial checkout")
     func clientCloneAndWorktreeApplyConfigBeforeCheckout() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("SwiftGitOp-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -77,7 +78,7 @@ struct GitOperationScopeTests {
     @Test("GitClient clone(remote:) applies effective config before initial checkout",
           arguments: [false, true])
     func clientRemoteCloneAppliesConfigBeforeCheckout(countConfig: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("SwiftGitRemoteOp-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -107,7 +108,7 @@ struct GitOperationScopeTests {
 
     @Test("GitClient clone(remote:) authorizes a default-config include, cleans up a denial and retries")
     func clientRemoteCloneIncludeDenial() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("SwiftGitRemoteInc-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -153,7 +154,7 @@ struct GitOperationScopeTests {
 
     @Test("a handle libgit2 opens in the operation reads a -c include in place and writes its own config")
     func internalHandleReadsCommandLineInclude() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("SwiftGitOpInc-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -212,7 +213,7 @@ struct GitOperationScopeTests {
 
     @Test("escaped RepositoryPreparation fails closed after the enclosing operation ends")
     func preparationRevokedAfterScope() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("SwiftGitPrep-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

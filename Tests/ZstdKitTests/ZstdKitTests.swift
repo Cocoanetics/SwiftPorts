@@ -5,11 +5,12 @@
 
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import ZstdKit
 
 @Suite struct ZstdKitTests {
     private func tempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemporaryDirectory.root
             .appendingPathComponent("zstdkit-test-\(UUID().uuidString)",
                                     isDirectory: true)
         try? FileManager.default.createDirectory(

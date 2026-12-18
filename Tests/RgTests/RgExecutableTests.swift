@@ -2,6 +2,7 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import RgCommand
 @testable import RipgrepKit
 
@@ -46,7 +47,7 @@ import Testing
     }
 
     private func makeTree(_ tree: [String: String]) throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("rg-cli-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(at: root,

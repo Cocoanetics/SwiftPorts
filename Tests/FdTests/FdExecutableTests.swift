@@ -2,6 +2,7 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import FdCommand
 @testable import FdKit
 
@@ -38,7 +39,7 @@ import Testing
     }
 
     private func makeTree(_ tree: [String: String]) throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("fd-cli-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(at: root,

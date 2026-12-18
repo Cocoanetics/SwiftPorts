@@ -1,6 +1,7 @@
 #if !os(Android)  // argv-parsing test; ArgumentParser trips the Android explicit-module scanner
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 import Lz4Kit
 import TarKit
 import XzKit
@@ -65,7 +66,7 @@ import ZipKit
         // filter isn't enabled in our build, so the dispatcher
         // routes through Lz4Kit + TarKit on macOS / iOS / Linux /
         // Windows uniformly.
-        let work = FileManager.default.temporaryDirectory
+        let work = TestTemporaryDirectory.root
             .appendingPathComponent("release-extract-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(
@@ -97,7 +98,7 @@ import ZipKit
     }
 
     @Test func extractTarXzEndToEnd() async throws {
-        let work = FileManager.default.temporaryDirectory
+        let work = TestTemporaryDirectory.root
             .appendingPathComponent("release-extract-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(
@@ -147,7 +148,7 @@ import ZipKit
     private func roundTripTarball(
         compression: TarKit.Compression
     ) async throws {
-        let work = FileManager.default.temporaryDirectory
+        let work = TestTemporaryDirectory.root
             .appendingPathComponent("release-extract-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(
@@ -184,7 +185,7 @@ import ZipKit
     }
 
     @Test func extractTarGzEndToEnd() async throws {
-        let work = FileManager.default.temporaryDirectory
+        let work = TestTemporaryDirectory.root
             .appendingPathComponent("release-extract-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(
@@ -215,7 +216,7 @@ import ZipKit
     }
 
     @Test func extractZipEndToEnd() async throws {
-        let work = FileManager.default.temporaryDirectory
+        let work = TestTemporaryDirectory.root
             .appendingPathComponent("release-extract-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(

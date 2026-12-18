@@ -234,6 +234,11 @@ Tests/
   in the SDK lib or the exec target.
 - **Tests with Swift Testing** (`@Test`, `#expect`, `#require`) — not
   XCTest.
+- **Test fixtures go in `TestTemporaryDirectory.root`**
+  (`SwiftPortsTestSupport`, issue #340): one directory per test process
+  under `$TMPDIR`, removed at exit; a `ScopedTemporaryDirectory` goes
+  with its last reference. Not `FileManager.default.temporaryDirectory`
+  or `NSTemporaryDirectory()`, which ignore `$TMPDIR` on macOS.
 - **HTTP via `swift-http-types`** + `URLSession` from
   `HTTPTypesFoundation`. Mocked in tests with a `URLProtocol` subclass
   registered on an `URLSessionConfiguration`.

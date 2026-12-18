@@ -1,13 +1,16 @@
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("GitClient.worktree")
 struct GitClientWorktreeTests {
 
+    /// A short random name, so the linked worktree's metadata under the main
+    /// repository stays within Windows' `MAX_PATH`, which libgit2 enforces there.
     private func tmpDir(_ prefix: String) -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemporaryDirectory.root
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString.prefix(8))")
     }
 
     private func canonicalPath(_ url: URL) -> String {

@@ -1,6 +1,7 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 import SwiftGit
 @testable import GitLFSKit
 
@@ -248,7 +249,7 @@ struct EndpointResolutionTests {
     #if !os(Windows)
     @Test("os.Getwd keeps a PWD that names the directory and otherwise uses the kernel path")
     func getwdPrefersMatchingPWD() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("LFSGetwd-\(UUID().uuidString)", isDirectory: true)
         let target = root.appendingPathComponent("target", isDirectory: true)
         let link = root.appendingPathComponent("link")
@@ -275,7 +276,7 @@ struct EndpointResolutionTests {
 
     @Test("the production overloads read PWD from the bound shell")
     func productionOverloadsUseShellPWD() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("LFSShellPWD-\(UUID().uuidString)", isDirectory: true)
         let target = root.appendingPathComponent("target", isDirectory: true)
         let link = root.appendingPathComponent("link")

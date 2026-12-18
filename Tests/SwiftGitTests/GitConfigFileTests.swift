@@ -2,6 +2,7 @@
 // it reads of one, and what its unset leaves of it.
 import Foundation
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("GitConfigFile")
@@ -122,7 +123,7 @@ struct GitConfigFileTests {
     @Test("the system git says the same of every case",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/git")))
     func systemGitAgrees() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemporaryDirectory.root
             .appendingPathComponent("GitConfigFile-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

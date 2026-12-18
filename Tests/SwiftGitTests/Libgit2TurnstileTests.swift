@@ -1,6 +1,7 @@
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import SwiftGit
 
 @Suite("Libgit2 turnstile", .serialized)
@@ -392,7 +393,7 @@ extension Libgit2TurnstileTests {
     private func checkMatchingNativeLeases() throws {
         let isolation = Libgit2Sandboxing()
         let turnstile = Libgit2Turnstile()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = TestTemporaryDirectory.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let entered = Latch()

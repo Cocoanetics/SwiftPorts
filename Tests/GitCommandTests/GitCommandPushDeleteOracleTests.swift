@@ -7,6 +7,7 @@ import ArgumentParser
 import Foundation
 import ShellKit
 import Testing
+import SwiftPortsTestSupport
 @testable import GitCommand
 
 @Suite("git push --delete matches system git")
@@ -36,7 +37,7 @@ struct GitCommandPushDeleteOracleTests {
     }
 
     private func makeFixture() throws -> Fixture {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemporaryDirectory.root
             .appendingPathComponent("PushDelete-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let seed = root.appendingPathComponent("seed")
