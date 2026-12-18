@@ -5,7 +5,7 @@ import ShellKit
 /// Credentials belong to registries, independently of gh's API credentials.
 struct OCIRegistryKeychain: Sendable {
     var environment: @Sendable (String) -> String? = { Shell.env($0) }
-    var home: URL = FileManager.default.homeDirectoryForCurrentUser
+    var home: URL = Shell.homeDirectory
     var helper: @Sendable (String, String) async throws -> OCIRegistryCredential = OCIRegistryKeychain.runHelper
 
     func resolve(_ reference: OCIReference) async throws -> OCIRegistryCredential {
