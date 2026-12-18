@@ -39,15 +39,19 @@ fingerprints (`-l`), and SSHSIG `-Y sign / verify / find-principals /
 check-novalidate`. Registered in `SwiftPortsCommands`. Agent signing,
 certificates, RSA and binary KRL revocations remain unsupported.
 
-`SSHAgentServer` (issue #349) is a read-only `ssh-agent` on a caller-named
-Unix socket. It serves `REQUEST_IDENTITIES` and `ecdsa-sha2-nistp256`
-`SIGN_REQUEST` from a pluggable `SSHAgentKeySource` and answers everything
-else with `SSH_AGENT_FAILURE`. The socket is `0600` in a `0700` directory,
-peers must be root or the agent's own uid, messages are capped at 256 KiB and
-idle connections time out. `SSHSignature(signing:namespace:keySource:identity:)`
-makes SSHSIG with the same source. SSHKit has no Keychain code:
-`InMemorySSHAgentKeySource` is for tests, and the host app supplies the
-Keychain source. Not on Windows. See Docs/SSH.md.
+Issue #349 adds two ways for a host to hand SSHKit keys without key files:
+- **Supplied identities.** An `SSHIdentityProvider` (per host →
+  `[SSHPrivateKey]`, e.g. `SSHPrivateKey(p256Key:)`) feeds `SSHClient.connect`,
+  `GitKitSSH.install(identityProvider:)` and the `ssh` port
+  (`SSHExecutable.identityProvider`). Keys are ordered like OpenSSH's
+  `pubkey_prepare` orders agent keys, and `IdentitiesOnly` is honored.
+- **External identities.** `SSHExternalIdentity` (P-256 public key, comment,
+  `sign(data)`) never hands SSHKit the private key. It backs `SSHAgentServer`,
+  a read-only `ssh-agent` on a Unix socket for system OpenSSH, and
+  `SSHSignature(signing:namespace:identity:)` for SSHSIG.
+
+SSHKit has no Keychain code, and `InMemorySSHExternalIdentity` is for tests.
+The agent server is not available on Windows. See Docs/SSH.md.
 
 `SSHTestSupport` (library product, `Tests/SSHTestSupport`, macOS/Linux,
 dropped on Android like `GitLFSTestSupport`) is the shared throwaway-`sshd`

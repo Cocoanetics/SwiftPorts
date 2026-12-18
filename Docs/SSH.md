@@ -69,36 +69,67 @@ sessions (PTY allocation, the shell channel, `SIGWINCH`/window-change, local
 raw-terminal mode) and encrypted `openssh-key-v1` identities — see
 [Phase 3](#phase-3-interactive-sessions--encrypted-keys-issue-115) below.
 
-## ssh-agent server (issue #349)
+## Supplied identities, ssh-agent server and external SSHSIG (issue #349)
 
-`SSHAgentServer` is a read-only `ssh-agent` (draft-miller-ssh-agent, OpenSSH
-`PROTOCOL.agent`) on a Unix domain socket the caller names. Its keys come from
-an `SSHAgentKeySource`: `identities()` lists `SSHAgentIdentity` values (a P-256
-public key and a comment), and `sign(_:with:flags:)` returns an
-`SSHAgentSignature`, either raw r‖s or the X9.62 DER that
+SSHKit keeps no Keychain code. A host hands it keys in one of two shapes.
+
+**Supplied identities, in process.** An `SSHIdentityProvider` is
+`@Sendable (host) async throws -> [SSHPrivateKey]`. It is asked once per
+connection, with the host as the caller named it (the `ssh_config` `Host`
+alias, before `HostName`). It can return, for example, a P-256 key read from a
+`kSecClassKey` item at connect time, through `SSHPrivateKey(p256Key:comment:)`.
+mainline swift-nio-ssh then signs with `NIOSSHPrivateKey(p256Key:)` unchanged.
+The provider is accepted in these places:
+
+- `SSHClient.connect(host:…configPath:…identityProvider:)`, also used by LFS
+  authentication;
+- `GitKitSSH.install(sshConfigPath:identityProvider:)` /
+  `GitKitSSHTransportProvider(sshConfigPath:identityProvider:)`;
+- the `ssh` port, through the task-local `SSHExecutable.identityProvider` that
+  an embedding host binds around the command.
+
+The lazy `SSHClient.connect(…identities:identitiesOnly:identityFiles:…)`
+takes them directly.
+
+Supplied keys are ordered as `sshconnect2.c`'s `pubkey_prepare` orders agent
+keys. They are offered first, in order. An `IdentityFile` whose public key
+(`file.pub`, a public key line, or the private file's public section) matches
+a supplied key is dropped, and the remaining files follow. With
+`IdentitiesOnly yes`, only supplied keys that match an `IdentityFile` are
+offered.
+
+**External identities, for OpenSSH.** An `SSHExternalIdentity` has a P-256
+public key and a comment, and `sign(data)` returns an `SSHExternalSignature`:
+raw r‖s, or the X9.62 DER that
 `SecKeyCreateSignature(.ecdsaSignatureMessageX962SHA256)` returns. The private
-key never has to be a file. SSHKit itself ships no Keychain code: tests use
-`InMemorySSHAgentKeySource`, and the host app provides a Keychain-backed source.
+key never enters SSHKit. `InMemorySSHExternalIdentity` is for tests. Two APIs
+take these identities:
+
+- `SSHAgentServer`, a read-only `ssh-agent` (draft-miller-ssh-agent, OpenSSH
+  `PROTOCOL.agent`) on a Unix socket the caller names, for `/usr/bin/ssh`,
+  system git, SwiftPM and Xcode through `SSH_AUTH_SOCK` / `IdentityAgent`;
+- `SSHSignature(signing:namespace:identity:)`, which follows `sshsig.c`'s
+  `sshsig_sign_message` with an agent signer, as `ssh-keygen -Y sign -f key.pub`
+  signs through an agent: SHA-512 message hash. The existing `verify` checks
+  P-256 SSHSIG from the real tool.
 
 ```swift
-let agent = try await SSHAgentServer.start(socketPath: socketPath, keySource: source)
+let agent = try await SSHAgentServer.start(socketPath: socketPath) { try await host.identities() }
 // SSH_AUTH_SOCK=socketPath ssh-add -L / ssh / ssh-keygen -Y sign -f key.pub …
 await agent.stop()
-
-let sig = try await SSHSignature(signing: commit, namespace: "git", keySource: source, identity: id)
 ```
 
-Behaviour follows [`ssh-agent.c`](https://github.com/openssh/openssh-portable/blob/73c1399/ssh-agent.c):
+Agent behaviour follows [`ssh-agent.c`](https://github.com/openssh/openssh-portable/blob/73c1399/ssh-agent.c):
 
-- `SSH_AGENTC_REQUEST_IDENTITIES` answers `SSH_AGENT_IDENTITIES_ANSWER`.
+- `SSH_AGENTC_REQUEST_IDENTITIES` answers `SSH_AGENT_IDENTITIES_ANSWER`. The
+  identities closure is asked on every request.
 - `SSH_AGENTC_SIGN_REQUEST` answers `SSH_AGENT_SIGN_RESPONSE` with an
   `ecdsa-sha2-nistp256` signature (RFC 5656 §3.1.2: mpint r, mpint s). The
-  `SSH_AGENT_RSA_SHA2_*` flags reach the source but don't change the result,
-  as `agent_decode_alg` ignores them for ECDSA. A malformed request, an unknown
-  key or a failed signature answers `SSH_AGENT_FAILURE`.
+  `SSH_AGENT_RSA_SHA2_*` flags are ignored, as `agent_decode_alg` ignores them
+  for ECDSA. A malformed request, an unknown key or a failed signature answers
+  `SSH_AGENT_FAILURE`.
 - Every other message, adding or removing keys, lock and extensions included,
-  answers `SSH_AGENT_FAILURE`. The connection stays open, as it does for
-  `ssh-agent`'s unknown messages.
+  answers `SSH_AGENT_FAILURE` and keeps the connection open.
 - `process_message` framing: nothing is parsed until 5 bytes have arrived. A
   length over `AGENT_MAX_LEN` (256 KiB), or an empty message, closes the
   connection.
@@ -117,18 +148,15 @@ connection has `idleTimeout` (default 30 s) to deliver its next complete
 request. Signing is never cut off, so a slow Keychain prompt still finishes.
 Nothing logs request data. The server is unavailable on Windows.
 
-`SSHSignature(signing:namespace:keySource:identity:)` follows `sshsig.c`'s
-`sshsig_sign_message` with an agent signer, the way `ssh-keygen -Y sign -f
-key.pub` signs against an agent: SHA-512 message hash and flags 0.
+Tests:
 
-Tests (`SSHAgentServerTests`, `SSHAgentOpenSSHTests`) check the agent against
-the system OpenSSH tools:
-
-- `ssh-add -L` lists the key.
-- `ssh-keygen -Y sign` signs through the agent, and both `ssh-keygen -Y
-  verify` and SSHKit verify the result.
-- `ssh-keygen -Y verify -n git` accepts key-source SSHSIG output.
-- `ssh` logs in to a throwaway `sshd` with `IdentityAgent`.
+- A throwaway `sshd` accepts an in-memory P-256 identity through a GitKitSSH
+  fetch, `SSHClient` and `ssh`, with `IdentitiesOnly` admitting and excluding
+  keys as `pubkey_prepare` does.
+- `ssh-add -L` lists the agent's key, `ssh -o IdentityAgent=…` logs in, and
+  `ssh-keygen -Y sign` through the agent verifies with both OpenSSH and
+  SSHKit.
+- `ssh-keygen -Y verify -n git` accepts external-identity SSHSIG output.
 - CryptoKit verifies agent signatures, raw and DER.
 - A wrong uid (skipped as root), an oversized or an empty message, and an
   idle timeout all close the connection.
