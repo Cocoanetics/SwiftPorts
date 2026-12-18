@@ -12,39 +12,40 @@ struct SSHAgentResponder: Sendable {
     static let signRequest: UInt8 = 13
     static let signResponse: UInt8 = 14
 
-    let keySource: any SSHAgentKeySource
+    let identities: SSHAgentServer.Identities
 
     func reply(to request: [UInt8]) async -> [UInt8] {
         var reader = SSHWireReader(Array(request.dropFirst()))
         switch request.first {
-        case Self.requestIdentities: return await identities()
+        case Self.requestIdentities: return await identitiesAnswer()
         case Self.signRequest: return await sign(&reader)
         default: return [Self.failure]
         }
     }
 
     /// `process_request_identities`: uint32 nkeys, then string key blob and string comment each.
-    private func identities() async -> [UInt8] {
-        guard let identities = try? await keySource.identities() else { return [Self.failure] }
+    private func identitiesAnswer() async -> [UInt8] {
+        guard let identities = try? await identities() else { return [Self.failure] }
         var writer = SSHWireWriter(bytes: [Self.identitiesAnswer])
         writer.uint32(UInt32(identities.count))
         for identity in identities {
-            writer.string(identity.publicKey.blob)
+            writer.string(identity.sshPublicKey.blob)
             writer.string(identity.comment)
         }
         return writer.bytes
     }
 
     /// `process_sign_request2`: string key blob, string data, uint32 flags. A malformed request,
-    /// a key the source doesn't list, or a failed signature answers `SSH_AGENT_FAILURE`; the
-    /// signed data is never logged.
+    /// a key not listed, or a failed signature answers `SSH_AGENT_FAILURE`; the signed data is
+    /// never logged. The `SSH_AGENT_RSA_SHA2_*` flags only pick RSA algorithms
+    /// (`agent_decode_alg`), so an ECDSA key ignores them.
     private func sign(_ reader: inout SSHWireReader) async -> [UInt8] {
         guard let blob = try? reader.readString(),
               let key = try? SSHPublicKey(blob: Data(blob)),
               let data = try? reader.readString(),
-              let flags = try? reader.readUInt32(),
-              let identity = try? await keySource.identities().first(where: { $0.publicKey == key }),
-              let signature = try? await keySource.sign(Data(data), with: identity, flags: flags).blob()
+              (try? reader.readUInt32()) != nil,
+              let identity = try? await identities().first(where: { $0.sshPublicKey == key }),
+              let signature = try? await identity.sign(Data(data)).blob()
         else {
             return [Self.failure]
         }

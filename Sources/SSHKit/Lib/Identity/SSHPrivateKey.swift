@@ -19,6 +19,11 @@ public struct SSHPrivateKey: Sendable {
         self.comment = comment
     }
 
+    /// A P-256 key the caller already holds, e.g. one read from a Keychain item at connect time.
+    public init(p256Key key: P256.Signing.PrivateKey, comment: String = "") {
+        self.init(.p256(key), comment: comment)
+    }
+
     public init(openSSHFile text: String, passphrase: String = "") throws {
         self = try OpenSSHPrivateKeyFile.parse(text, path: "", passphrase: passphrase)
     }

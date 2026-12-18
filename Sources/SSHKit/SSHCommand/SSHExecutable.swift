@@ -17,6 +17,10 @@ import Android
 #endif
 
 public enum SSHExecutable {
+    /// Identities a host embedding `ssh` (SwiftBash, an app) supplies for the hosts it connects
+    /// to, offered as ``SSHIdentityProvider`` describes. Bind it around the command's run.
+    @TaskLocal public static var identityProvider: SSHIdentityProvider?
+
     @discardableResult
     public static func run(
         argv: [String],
@@ -68,6 +72,8 @@ public enum SSHExecutable {
                 host: hostConfig.hostName,
                 port: hostConfig.port,
                 username: hostConfig.user ?? Shell.current.hostInfo.userName,
+                identities: try await Self.identityProvider?(arguments.host) ?? [],
+                identitiesOnly: hostConfig.identitiesOnly,
                 identityFiles: hostConfig.identityFiles,
                 knownHosts: knownHosts,
                 userKnownHostsFilePath: hostConfig.userKnownHostsFile.first,

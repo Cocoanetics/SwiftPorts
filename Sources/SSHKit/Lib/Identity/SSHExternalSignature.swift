@@ -1,8 +1,8 @@
 @preconcurrency import Crypto
 import Foundation
 
-/// An ECDSA P-256 signature as a key source produces it.
-public enum SSHAgentSignature: Sendable {
+/// An ECDSA P-256 signature as an `SSHExternalIdentity` produces it.
+public enum SSHExternalSignature: Sendable {
     /// r‖s, 32 bytes each, as CryptoKit's `rawRepresentation`.
     case raw(Data)
     /// An X9.62 DER `Ecdsa-Sig-Value`, as `SecKeyCreateSignature` returns.

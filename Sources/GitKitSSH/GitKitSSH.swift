@@ -1,4 +1,5 @@
 import GitKit
+import SSHKit
 
 /// Opt-in registration of ``GitKitSSHTransportProvider`` as GitKit's SSH
 /// transport (issue #113). Never called by `SwiftGit`/`GitCommand` — a
@@ -15,8 +16,14 @@ public enum GitKitSSH {
     /// - parameter sshConfigPath: forwarded to
     ///   ``GitKitSSHTransportProvider``; defaults to `~/.ssh/config`,
     ///   exactly like `ssh(1)` with no `-F`.
-    public static func install(sshConfigPath: String = "~/.ssh/config") throws {
-        try GitSSHTransport.register(GitKitSSHTransportProvider(sshConfigPath: sshConfigPath))
+    /// - parameter identityProvider: identities the host supplies per
+    ///   remote host, offered alongside the `IdentityFile`s as
+    ///   `SSHIdentityProvider` describes.
+    public static func install(
+        sshConfigPath: String = "~/.ssh/config", identityProvider: SSHIdentityProvider? = nil
+    ) throws {
+        try GitSSHTransport.register(
+            GitKitSSHTransportProvider(sshConfigPath: sshConfigPath, identityProvider: identityProvider))
     }
 
     /// Restores libgit2's `ssh_exec` fallback. See

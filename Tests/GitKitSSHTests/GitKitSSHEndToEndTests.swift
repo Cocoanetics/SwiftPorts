@@ -17,6 +17,8 @@ import GitKitSSH
 import ForgeKit
 import ShellKit
 import SSHTestSupport
+import SSHKit
+@preconcurrency import Crypto
 
 @Suite("GitKitSSH (throwaway sshd)", .serialized)
 struct GitKitSSHEndToEndTests {
@@ -354,6 +356,44 @@ struct GitKitSSHEndToEndTests {
         } catch let error as Libgit2Error {
             #expect(error.message.contains(missingPath))
         }
+    }
+
+    @Test("fetch authenticates with a caller-supplied P-256 identity, per host")
+    func fetchWithSuppliedIdentity() async throws {
+        let key = P256.Signing.PrivateKey()
+        let identity = SSHPrivateKey(p256Key: key, comment: "supplied@test")
+        let identityDirectory = tmp("GitKitSSHSuppliedIdentity")
+        try FileManager.default.createDirectory(at: identityDirectory, withIntermediateDirectories: true)
+        // Only the public half is on disk: `IdentitiesOnly yes` admits a supplied key whose public
+        // key an `IdentityFile` names, as `pubkey_prepare` admits such an agent key.
+        let identityPath = identityDirectory.appendingPathComponent("id_ecdsa").path
+        try (identity.publicKey.openSSHLine(comment: "supplied@test") + "\n")
+            .write(toFile: identityPath + ".pub", atomically: true, encoding: .utf8)
+        guard let sshd = try await ThrowawaySSHD.start(authorizingPublicKeyPath: identityPath + ".pub") else {
+            return
+        }
+        defer { sshd.stop() }
+        let knownHostsPath = tmp("GitKitSSHKnownHosts").path
+        try sshd.knownHostsLine().write(toFile: knownHostsPath, atomically: true, encoding: .utf8)
+        let (configPath, alias) = try writeSSHConfig(sshd, identityPath: identityPath, knownHostsPath: knownHostsPath)
+
+        let askedHosts = HostRecorder()
+        let registration = try await SSHTransportRegistration.register(
+            GitKitSSHTransportProvider(sshConfigPath: configPath) { host in
+                askedHosts.record(host)
+                return host == alias ? [identity] : []
+            })
+        defer { registration.unregister() }
+
+        let source = try makeBareSource()
+        let fetchDest = tmp("GitKitSSHSuppliedFetch")
+        let fetchRepo = try Repository.initialize(at: fetchDest, initialBranch: "main")
+        try fetchRepo.addRemote(name: "origin", url: URL(string: "ssh://\(alias)\(source.path)")!)
+        try fetchRepo.fetch(remote: "origin", refspec: "+refs/heads/*:refs/remotes/origin/*", progress: { _ in })
+        let fetched = try runGit(["rev-parse", "refs/remotes/origin/main"], in: fetchDest)
+        let expected = try runGit(["rev-parse", "main"], in: source)
+        #expect(fetched == expected)
+        #expect(askedHosts.hosts == [alias])
     }
 }
 #endif

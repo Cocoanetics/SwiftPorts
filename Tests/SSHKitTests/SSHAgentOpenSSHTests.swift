@@ -12,7 +12,11 @@ import Testing
                 && FileManager.default.isExecutableFile(atPath: "/usr/bin/ssh-keygen")))
 struct SSHAgentOpenSSHTests {
     private let key = P256.Signing.PrivateKey()
-    private var keySource: InMemorySSHAgentKeySource { InMemorySSHAgentKeySource(keys: [(key, "agent@test")]) }
+    private var identity: InMemorySSHExternalIdentity { InMemorySSHExternalIdentity(key: key, comment: "agent@test") }
+    private var identities: SSHAgentServer.Identities {
+        let identity = identity
+        return { [identity] }
+    }
     private var publicLine: String { SSHPublicKey(p256: key.publicKey).openSSHLine(comment: "agent@test") }
 
     private func directory() throws -> URL {
@@ -53,7 +57,7 @@ struct SSHAgentOpenSSHTests {
     @Test func sshAddListsTheKey() async throws {
         let root = try directory()
         let path = socketPath()
-        let server = try await SSHAgentServer.start(socketPath: path, keySource: keySource)
+        let server = try await SSHAgentServer.start(socketPath: path, identities: identities)
         let listed = try system("/usr/bin/ssh-add", ["-L"], agent: path, in: root)
         await server.stop()
         #expect(listed.code == 0)
@@ -63,7 +67,7 @@ struct SSHAgentOpenSSHTests {
     @Test func sshKeygenSignsWithTheAgentAndVerifies() async throws {
         let root = try directory()
         let path = socketPath()
-        let server = try await SSHAgentServer.start(socketPath: path, keySource: keySource)
+        let server = try await SSHAgentServer.start(socketPath: path, identities: identities)
         try (publicLine + "\n").write(to: root.appendingPathComponent("key.pub"), atomically: true, encoding: .utf8)
         try ("alice " + publicLine + "\n")
             .write(to: root.appendingPathComponent("allowed"), atomically: true, encoding: .utf8)
@@ -82,14 +86,13 @@ struct SSHAgentOpenSSHTests {
         try SSHSignature(armored: armored).verify(message: message, namespace: "git")
     }
 
-    @Test func sshsigFromTheKeySourceVerifiesWithSSHKeygen() async throws {
+    @Test func sshsigFromAnExternalIdentityVerifiesWithSSHKeygen() async throws {
         let root = try directory()
         try ("alice " + publicLine + "\n")
             .write(to: root.appendingPathComponent("allowed"), atomically: true, encoding: .utf8)
         let message = Data("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n".utf8)
-        let identity = try #require(try await keySource.identities().first)
         let signature = try await SSHSignature(
-            signing: message, namespace: "git", keySource: keySource, identity: identity)
+            signing: message, namespace: "git", identity: identity)
         try signature.armored.write(to: root.appendingPathComponent("message.sig"), atomically: true, encoding: .utf8)
         let verified = try system(
             "/usr/bin/ssh-keygen", ["-Y", "verify", "-f", "allowed", "-I", "alice", "-n", "git", "-s", "message.sig"],
@@ -112,7 +115,7 @@ struct SSHAgentOpenSSHTests {
         let knownHosts = root.appendingPathComponent("known_hosts")
         try (sshd.knownHostsLine() + "\n").write(to: knownHosts, atomically: true, encoding: .utf8)
         let path = socketPath()
-        let server = try await SSHAgentServer.start(socketPath: path, keySource: keySource)
+        let server = try await SSHAgentServer.start(socketPath: path, identities: identities)
         let user = ProcessInfo.processInfo.environment["USER"] ?? NSUserName()
         let session = try system("/usr/bin/ssh", [
             "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentityAgent=\(path)",

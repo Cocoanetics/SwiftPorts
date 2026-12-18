@@ -14,7 +14,7 @@ import Android
 #endif
 
 /// A read-only `ssh-agent` (draft-miller-ssh-agent, OpenSSH `PROTOCOL.agent`) on a Unix domain
-/// socket, serving the keys of an `SSHAgentKeySource` to `ssh`, `ssh-add -L`,
+/// socket, serving `SSHExternalIdentity` keys to `ssh`, `ssh-add -L`,
 /// `ssh-keygen -Y sign` and anything else that reads `SSH_AUTH_SOCK` / `IdentityAgent`.
 ///
 /// The socket is made mode `0600` in a directory of mode `0700`: one that doesn't exist yet is
@@ -22,6 +22,9 @@ import Android
 /// group and others. A stale socket at the path is replaced; a peer whose effective uid is
 /// neither root nor this process's is disconnected unanswered, as `ssh-agent` does.
 public final class SSHAgentServer: Sendable {
+    /// The keys to serve, asked for on every request so the host can add and remove them.
+    public typealias Identities = @Sendable () async throws -> [any SSHExternalIdentity]
+
     public let socketPath: String
     private let channel: Channel
     private let connections: SSHAgentConnections
@@ -37,19 +40,19 @@ public final class SSHAgentServer: Sendable {
     /// Listens on `socketPath`. A connection that, while no request of it is being answered,
     /// doesn't deliver a complete request within `idleTimeout` is closed.
     public static func start(
-        socketPath: String, keySource: any SSHAgentKeySource, idleTimeout: Duration = .seconds(30)
+        socketPath: String, idleTimeout: Duration = .seconds(30), identities: @escaping Identities
     ) async throws -> SSHAgentServer {
-        try await start(socketPath: socketPath, keySource: keySource, idleTimeout: idleTimeout, agentUID: getuid())
+        try await start(socketPath: socketPath, idleTimeout: idleTimeout, agentUID: getuid(), identities: identities)
     }
 
     /// `agentUID` is the uid peers must match; a test seam for the wrong-uid refusal.
     static func start(
-        socketPath: String, keySource: any SSHAgentKeySource, idleTimeout: Duration, agentUID: uid_t
+        socketPath: String, idleTimeout: Duration, agentUID: uid_t, identities: @escaping Identities
     ) async throws -> SSHAgentServer {
         let directory = (socketPath as NSString).deletingLastPathComponent
         let createdDirectory = try prepareDirectory(directory.isEmpty ? "." : directory)
         let connections = SSHAgentConnections()
-        let responder = SSHAgentResponder(keySource: keySource)
+        let responder = SSHAgentResponder(identities: identities)
         let timeout = TimeAmount(idleTimeout)
         let bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.backlog, value: 128) // SSH_LISTEN_BACKLOG

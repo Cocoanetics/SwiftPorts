@@ -2,7 +2,7 @@ import NIOCore
 
 /// Answers one client's requests in order, one at a time, as `ssh-agent` does. While no request
 /// is being answered the connection must deliver its next complete request within
-/// `idleTimeout`, or it is closed; a key source still signing (a Keychain prompt, say) is not
+/// `idleTimeout`, or it is closed; an identity still signing (a Keychain prompt, say) is not
 /// cut off. A framing error closes the connection, as `process_message` returning -1 does.
 final class SSHAgentConnectionHandler: ChannelInboundHandler {
     typealias InboundIn = [UInt8]
