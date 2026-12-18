@@ -4,6 +4,7 @@
 import Foundation
 import NIOCore
 import NIOEmbedded
+import NIOPosix
 import NIOSSH
 import Testing
 
@@ -74,7 +75,7 @@ struct SSHClientCancellationTests {
 
         let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
         let task = Task { try await client.exec("git-upload-pack '/repo.git'") }
-        #expect(await signalled(server.parkedAuthentication.parked))
+        #expect(await server.parkedAuthentication.parked())
 
         let start = ContinuousClock.now
         task.cancel()
@@ -104,12 +105,14 @@ struct SSHClientCancellationTests {
         let closed = DispatchSemaphore(value: 0)
         let holdUntilClosed: @Sendable () async -> Void = { _ = await signalled(closed) }
 
+        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
         let task = Task {
             try await SSHClient.$sessionOpenFailureObserver.withValue(holdUntilClosed) {
                 try await client.exec("git-upload-pack '/repo.git'")
             }
         }
-        #expect(await signalled(server.parkedAuthentication.parked))
+        #expect(await server.parkedAuthentication.parked())
+        #expect(watchdog.disarm() == false)
 
         try await client.close()
         #expect(await signalled(shutdowns))
@@ -267,8 +270,9 @@ struct SSHClientCancellationTests {
 
     @Test("a wait whose future succeeds as cancellation tears it down still throws")
     func successAfterCancellation() async throws {
-        let loop = EmbeddedEventLoop()
-        let future = loop.makeSucceededFuture(42)
+        // A real loop: the wait registers its callback from whichever thread runs the task, and
+        // `EmbeddedEventLoop` may only be used from the thread that created it.
+        let future = MultiThreadedEventLoopGroup.singleton.any().makeSucceededFuture(42)
         let tornDown = DispatchSemaphore(value: 0)
 
         let task = Task {
