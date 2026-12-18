@@ -6,7 +6,7 @@ import FoundationNetworking
 
 /// A paced response without Content-Length. Cancellation stops production;
 /// tests can distinguish stopping early from buffering until the stream ends.
-final class OCITokenStreamProtocol: URLProtocol, @unchecked Sendable {
+final class OCITokenStreamProtocol: URLProtocol {
     struct Progress {
         var emittedBytes = 0
         var finished = false
@@ -32,24 +32,34 @@ final class OCITokenStreamProtocol: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: request.url!, statusCode: stream.status,
                                        httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        emit(stream)
+        Self.emit(stream, reference: TestLockedBox(self))
     }
 
-    private func emit(_ stream: Stream) {
-        guard !stopped.withLock({ $0 }) else { return }
-        let count = stream.progress.withLock { progress in
-            let count = min(16 * 1024, stream.bytes - progress.emittedBytes)
-            progress.emittedBytes += count
-            if count == 0 { progress.finished = true }
-            return count
+    /// FoundationNetworking's URLProtocol cannot be Sendable. As in
+    /// LFSTransferURLProtocol, serialize producer access through one locked
+    /// reference, and transfer only that reference and immutable stream data.
+    private static func emit(_ stream: Stream, reference: TestLockedBox<OCITokenStreamProtocol>) {
+        let more = reference.withLock { loader in
+            guard !loader.stopped.withLock({ $0 }) else { return false }
+            let count = stream.progress.withLock { progress in
+                let count = min(16 * 1024, stream.bytes - progress.emittedBytes)
+                progress.emittedBytes += count
+                if count == 0 { progress.finished = true }
+                return count
+            }
+            if count == 0 {
+                loader.client?.urlProtocolDidFinishLoading(loader)
+                stream.onEnd()
+                return false
+            }
+            loader.client?.urlProtocol(loader, didLoad: Data(repeating: 0x20, count: count))
+            return true
         }
-        if count == 0 {
-            client?.urlProtocolDidFinishLoading(self)
-            stream.onEnd()
-            return
+        if more {
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) {
+                emit(stream, reference: reference)
+            }
         }
-        client?.urlProtocol(self, didLoad: Data(repeating: 0x20, count: count))
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [self] in emit(stream) }
     }
 
     override func stopLoading() {

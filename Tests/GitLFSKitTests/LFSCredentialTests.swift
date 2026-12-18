@@ -9,7 +9,7 @@ import FoundationNetworking
 
 /// Records the requests a credential test's `URLSession` makes. The handler
 /// is process-global, so this suite is serialized.
-final class LFSMockURLProtocol: URLProtocol, @unchecked Sendable {
+final class LFSMockURLProtocol: URLProtocol {
     typealias Handler = @Sendable (URLRequest) -> (Int, Data)
     private static let state = TestBox<(Handler, [URLRequest])?>(nil)
 
