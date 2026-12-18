@@ -1,13 +1,17 @@
 """Regression checks for runner images carrying runtimes newer than Xcode."""
 
 import contextlib
+import errno
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -52,10 +56,11 @@ class SimulatorTests(unittest.TestCase):
         with patch.object(ci, "run", return_value=runtimes), contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(ci.available_runtime("27.0"))
 
-    def simulate(self, *, destinations=None, fail=None):
+    def simulate(self, *, destinations=None, fail=()):
         def run(*command, **kwargs):
-            if fail and fail in command:
-                raise RuntimeError("Timed out: " + fail)
+            for word in fail:
+                if word in command:
+                    raise RuntimeError("Timed out: " + word)
             if "--show-sdk-version" in command:
                 return "27.1"
             if "runtimes" in command:
@@ -75,28 +80,69 @@ class SimulatorTests(unittest.TestCase):
             return ""
         return patch.object(ci, "run", side_effect=run)
 
-    def test_boot_precedes_destination_check_and_build(self):
+    def test_simulator_boots_only_after_resolution_discovery_and_build(self):
+        # Image 20261216.0451.1 slowed to a crawl minutes after the boot (#344).
         with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
             ci.test()
         commands = [call.args for call in run.call_args_list]
-        boot = commands.index(("xcrun", "simctl", "boot", UDID))
         resolution = next(i for i, command in enumerate(commands)
                           if "-resolvePackageDependencies" in command)
         discovery = next(i for i, command in enumerate(commands) if "-showdestinations" in command)
         build = next(i for i, command in enumerate(commands) if "build-for-testing" in command)
-        self.assertLess(boot, resolution)
+        boot = next(i for i, command in enumerate(commands)
+                    if command[:4] == ("xcrun", "simctl", "boot", UDID))
+        test = next(i for i, command in enumerate(commands) if "test-without-building" in command)
+        shutdown = commands.index(("xcrun", "simctl", "shutdown", UDID))
         self.assertLess(resolution, discovery)
         self.assertLess(discovery, build)
+        self.assertLess(build, boot)
+        self.assertEqual(test, boot + 1)
+        self.assertEqual(shutdown, len(commands) - 1)
         self.assertEqual(run.call_args_list[boot].kwargs["timeout"], 300)
         self.assertFalse(any("bootstatus" in command for command in commands))
         self.assertEqual(run.call_args_list[resolution].kwargs["timeout"], 1500)
         self.assertEqual(run.call_args_list[discovery].kwargs["timeout"], 300)
         self.assertEqual(run.call_args_list[build].kwargs["timeout"], 1500)
-        test = run.call_args_list[-1]
-        self.assertIn("test-without-building", test.args)
-        self.assertEqual(test.kwargs["timeout"], 1500)
-        self.assertEqual(test.kwargs["test_activity_timeout"], 300)
-        self.assertIn("platform=iOS Simulator,id=" + UDID, test.args)
+        self.assertEqual(run.call_args_list[test].kwargs["timeout"], 1500)
+        self.assertEqual(run.call_args_list[test].kwargs["test_activity_timeout"], 300)
+        self.assertEqual(run.call_args_list[test].kwargs["test_launch_timeout"], 900)
+        self.assertIn("platform=iOS Simulator,id=" + UDID, commands[test])
+        self.assertEqual(run.call_args_list[shutdown].kwargs["timeout"], 60)
+
+    def test_boot_disables_the_jobs_that_flooded_the_runner(self):
+        # Job 154750930198: chronod's widget extensions, plus diagnosticd and
+        # apsd, were what `top` showed after boot. Flags follow the device,
+        # which is how `simctl boot` accepts --disabledJob. SpringBoard and
+        # testmanagerd stay enabled so XCTest can launch the test runner.
+        with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
+            ci.test()
+        boot = next(call.args for call in run.call_args_list
+                    if call.args[:3] == ("xcrun", "simctl", "boot"))
+        self.assertEqual(boot, (
+            "xcrun", "simctl", "boot", UDID,
+            "--disabledJob=com.apple.chronod",
+            "--disabledJob=com.apple.diagnosticd",
+            "--disabledJob=com.apple.apsd",
+        ))
+
+    def test_failures_before_the_test_run_never_boot_the_simulator(self):
+        for fail in ("-resolvePackageDependencies", "-showdestinations", "build-for-testing"):
+            with self.subTest(fail=fail), self.simulate(fail=(fail,)) as run:
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, fail):
+                    ci.test()
+                self.assertFalse(any("boot" in call.args for call in run.call_args_list))
+
+    def test_failed_test_run_leaves_the_simulator_up_for_diagnostics(self):
+        with self.simulate(fail=("test-without-building",)) as run:
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+                ci.test()
+        self.assertFalse(any("shutdown" in call.args for call in run.call_args_list))
+
+    def test_shutdown_failure_does_not_fail_a_passing_run(self):
+        output = io.StringIO()
+        with self.simulate(fail=("shutdown",)), contextlib.redirect_stdout(output):
+            ci.test()
+        self.assertIn("Simulator shutdown failed: Timed out: shutdown", output.getvalue())
 
     def test_creates_fresh_device_on_matched_runtime(self):
         with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
@@ -112,16 +158,19 @@ class SimulatorTests(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "absent"):
                     ci.test()
                 self.assertFalse(any("build-for-testing" in call.args for call in run.call_args_list))
+                self.assertFalse(any("boot" in call.args for call in run.call_args_list))
 
     def test_failure_reports_image_and_diagnostics(self):
         for fail in ("boot", "-resolvePackageDependencies",
                      "-showdestinations", "build-for-testing", "test-without-building"):
             output = io.StringIO()
-            with self.simulate(fail=fail) as run, patch.dict(os.environ, {"ImageVersion": "20261119.0378.1"}):
+            with self.simulate(fail=(fail,)) as run, patch.dict(os.environ, {"ImageVersion": "20261119.0378.1"}):
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(ci.main(), 1)
             self.assertIn("::error::", output.getvalue())
             self.assertIn("20261119.0378.1", output.getvalue())
+            self.assertEqual(sum(call.args[0] == "top" and call.kwargs == {"timeout": 30}
+                                 for call in run.call_args_list), 2)
             run.assert_any_call("xcrun", "simctl", "list", "runtimes", timeout=30)
             run.assert_any_call("xcodebuild", "-showsdks", timeout=30)
             run.assert_any_call("xcode-select", "-p", timeout=30)
@@ -143,6 +192,79 @@ class SimulatorTests(unittest.TestCase):
                                timeout=1 if activity_timeout else 0.05,
                                test_activity_timeout=activity_timeout, capture=True)
                 self.assertIsNotNone(processes[-1].returncode)
+
+    def test_timeout_signals_the_command_itself_when_its_group_is_refused(self):
+        processes = []
+        popen = subprocess.Popen
+
+        def start(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            processes.append(process)
+            return process
+
+        refused = Mock(side_effect=PermissionError(errno.EPERM, "Operation not permitted"))
+        for activity_timeout in (None, 0.05):
+            with self.subTest(activity_timeout=activity_timeout):
+                with contextlib.redirect_stdout(io.StringIO()), patch.object(ci.subprocess, "Popen", side_effect=start), \
+                        patch.object(ci.os, "killpg", refused):
+                    with self.assertRaisesRegex(RuntimeError, "Timed out"):
+                        ci.run(sys.executable, "-c", "import time; time.sleep(30)",
+                               timeout=1 if activity_timeout else 0.05,
+                               test_activity_timeout=activity_timeout, capture=True)
+                self.assertEqual(processes[-1].returncode, -signal.SIGTERM)
+                self.assertEqual([call.args[1] for call in refused.call_args_list[-2:]],
+                                 [signal.SIGTERM, signal.SIGKILL])
+
+    def test_timeout_survives_a_group_macos_refuses_to_signal(self):
+        # The command exits but a helper it started in another session keeps its
+        # output pipe open. The unreaped command is then its group's only member,
+        # and macOS refuses to signal that group with EPERM (#344).
+        killpg = os.killpg
+        refused = []
+
+        def observe(pid, sig):
+            try:
+                killpg(pid, sig)
+            except PermissionError:
+                refused.append(sig)
+                raise
+
+        with tempfile.TemporaryDirectory() as directory:
+            helper_pid = Path(directory, "helper.pid")
+            command = (sys.executable, "-c",
+                       "import pathlib, subprocess, sys; helper = subprocess.Popen("
+                       "[sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True); "
+                       f"pathlib.Path({str(helper_pid)!r}).write_text(str(helper.pid))")
+            started = time.monotonic()
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), patch.object(ci.os, "killpg", observe), \
+                        patch.object(ci, "TERMINATION_TIMEOUT", 0.5):
+                    with self.assertRaisesRegex(RuntimeError, "Timed out after 2s"):
+                        ci.run(*command, timeout=2, capture=True)
+            finally:
+                if helper_pid.exists():
+                    os.kill(int(helper_pid.read_text()), signal.SIGKILL)
+        self.assertLess(time.monotonic() - started, 10)
+        if sys.platform == "darwin":
+            self.assertEqual(refused, [signal.SIGTERM])
+
+    def test_timeout_handler_bounds_every_wait_for_a_command_that_never_exits(self):
+        # On a starved runner a killed xcodebuild can stay mid-exit: no signal
+        # reaches it, it does not exit and it does not close its output.
+        refused = PermissionError(errno.EPERM, "Operation not permitted")
+        process = Mock(pid=4242, stdout=None)
+        process.communicate.side_effect = subprocess.TimeoutExpired(("xcodebuild",), 1500)
+        process.wait.side_effect = subprocess.TimeoutExpired(("xcodebuild",), ci.TERMINATION_TIMEOUT)
+        process.send_signal.side_effect = refused
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(ci.subprocess, "Popen", return_value=process), \
+                patch.object(ci.os, "killpg", side_effect=refused):
+            with self.assertRaisesRegex(RuntimeError, "Timed out after 1500s: xcodebuild"):
+                ci.run("xcodebuild", "-resolvePackageDependencies", timeout=1500)
+        self.assertEqual([call.args[0] for call in process.send_signal.call_args_list],
+                         [signal.SIGTERM, signal.SIGKILL])
+        waits = process.wait.call_args_list + process.communicate.call_args_list
+        self.assertEqual(len(waits), 3)
+        self.assertTrue(all(call.kwargs.get("timeout") is not None for call in waits))
 
     def test_monitored_command_streams_output_and_preserves_exit_status(self):
         for status in (0, 7):
@@ -201,6 +323,34 @@ class SimulatorTests(unittest.TestCase):
                 ci.wait_for_tests(process, ("xcodebuild",), 1500, 300)
             self.assertEqual(error.exception.timeout, 300)
             self.assertEqual(clock[0], 300)
+
+    def test_cold_boot_may_use_the_launch_allowance_before_the_first_test(self):
+        # Job 154750930198: nothing ran for five minutes after a cold boot (#344).
+        events = [(600, '◇ Test run started.\n'.encode()), (700, b"")]
+        with self.simulate_test_session(events) as (process, clock, _):
+            ci.wait_for_tests(process, ("xcodebuild",), 1500, 300, 900)
+            self.assertEqual(clock[0], 700)
+
+    def test_silent_cold_launch_fails_after_the_launch_allowance(self):
+        with self.simulate_test_session([]) as (process, clock, _):
+            with self.assertRaises(subprocess.TimeoutExpired) as error:
+                ci.wait_for_tests(process, ("xcodebuild",), 1500, 300, 900)
+            self.assertEqual(error.exception.timeout, 900)
+            self.assertEqual(clock[0], 900)
+
+    def test_stall_after_the_first_test_keeps_the_activity_timeout(self):
+        events = [(600, b"Test Case '-[Tests bridge]' started.\n")]
+        with self.simulate_test_session(events) as (process, clock, _):
+            with self.assertRaises(subprocess.TimeoutExpired) as error:
+                ci.wait_for_tests(process, ("xcodebuild",), 1500, 300, 900)
+            self.assertEqual(error.exception.timeout, 300)
+            self.assertEqual(clock[0], 900)
+
+    def test_silent_launch_reports_missing_test_activity(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, r"Timed out after 0\.1s without test activity"):
+                ci.run(sys.executable, "-c", "import time; time.sleep(30)", timeout=5,
+                       test_activity_timeout=0.05, test_launch_timeout=0.1)
 
     def test_xcode_diagnostics_do_not_extend_launch_timeout(self):
         events = [(100, b"Preparing test runner\n"), (250, b"Simulator diagnostics\n")]
