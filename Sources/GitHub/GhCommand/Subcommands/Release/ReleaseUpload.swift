@@ -46,7 +46,7 @@ struct ReleaseUpload: AsyncParsableCommand {
         }
         let duplicates = existing.compactMap { $0?.name }
         if !duplicates.isEmpty && !clobber {
-            throw ValidationError("asset under the same name already exists: [\(duplicates.joined(separator: " "))]")
+            throw ReleaseUploadError.duplicateAssets(duplicates)
         }
         let uploadURL = String(release.uploadUrl.prefix { $0 != "{" })
         // Bound in-flight uploads to upstream's five workers.
@@ -61,16 +61,17 @@ struct ReleaseUpload: AsyncParsableCommand {
                     query.removeAll { $0.name == "name" || $0.name == "label" }
                     query += [URLQueryItem(name: "name", value: asset.url.lastPathComponent),
                               URLQueryItem(name: "label", value: asset.label)]
-                    url?.queryItems = query
+                    url?.percentEncodedQuery = query.map {
+                        AttestationAPIClient.queryEscape($0.name) + "="
+                            + AttestationAPIClient.queryEscape($0.value ?? "")
+                    }.sorted().joined(separator: "&")
                     guard let path = url?.url?.absoluteString else {
-                        throw ValidationError("Invalid release upload URL")
+                        throw ReleaseUploadError.invalidUploadURL
                     }
-                    let data = try Data(contentsOf: asset.url)
                     for attempt in 0...3 {
                         do {
-                            _ = try await api.raw(method: .post, path: path, body: data,
-                                                  extraHeaders: [.contentType: asset.contentType,
-                                                                 .contentLength: String(data.count)])
+                            _ = try await api.upload(path: path, fromFile: asset.url,
+                                                     contentType: asset.contentType)
                             break
                         } catch {
                             let retryable: Bool
@@ -89,7 +90,7 @@ struct ReleaseUpload: AsyncParsableCommand {
         }
         if TTY.isStdoutTTY {
             let noun = assets.count == 1 ? "asset" : "assets"
-            Shell.print("Successfully uploaded \(assets.count) \(noun) to \(release.tagName)")
+            Shell.print("Successfully uploaded \(assets.count) \(noun) to \(ANSI.bold(release.tagName))")
         }
     }
 

@@ -124,6 +124,16 @@ public actor APIClient {
         )
     }
 
+    /// Upload a release asset from disk without buffering the file in memory.
+    public func upload(path: String, fromFile file: URL, contentType: String) async throws -> APIResponse {
+        try await Shell.authorize(file)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        return try await perform(
+            method: .post, url: makeURL(path: path, query: []), body: nil,
+            extraHeaders: [.contentType: contentType, .contentLength: String(size)], bodyFile: file)
+    }
+
     /// Send an `Encodable` payload as a JSON body and decode the
     /// response into `Response`. Used by every write command —
     /// issues, releases, gists, etc.
@@ -188,7 +198,8 @@ public actor APIClient {
         method: HTTPRequest.Method,
         url: URL,
         body: Data?,
-        extraHeaders: HTTPFields = [:]
+        extraHeaders: HTTPFields = [:],
+        bodyFile: URL? = nil
     ) async throws -> APIResponse {
         // Sandbox boundary: every REST call (typed get/send/delete,
         // raw, paginate, plus the OAuthDeviceFlow + GraphQL clients
@@ -214,7 +225,9 @@ public actor APIClient {
         let (data, response): (Data, HTTPResponse)
         let metrics = TaskMetricsCollector()
         do {
-            if let body {
+            if let bodyFile {
+                (data, response) = try await session.upload(for: request, fromFile: bodyFile, delegate: metrics)
+            } else if let body {
                 (data, response) = try await session.upload(for: request, from: body, delegate: metrics)
             } else {
                 (data, response) = try await session.data(for: request, delegate: metrics)

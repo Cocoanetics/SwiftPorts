@@ -1,4 +1,3 @@
-import ArgumentParser
 import Foundation
 import ShellKit
 #if canImport(UniformTypeIdentifiers)
@@ -21,15 +20,8 @@ struct ReleaseUploadAsset: Sendable {
         case "dmg": return "application/x-apple-diskimage"
         case "rpm": return "application/x-rpm"
         case "deb": return "application/x-debian-package"
-        case "txt": return "text/plain; charset=utf-8"
-        case "json": return "application/json"
-        case "html": return "text/html; charset=utf-8"
-        case "css": return "text/css; charset=utf-8"
-        case "png": return "image/png"
-        case "jpg", "jpeg": return "image/jpeg"
-        case "pdf": return "application/pdf"
-        case "gz": return "application/gzip"
         default:
+            if let type = Self.builtinMIMETypes[ext] { return type }
             #if canImport(UniformTypeIdentifiers)
             if let type = UTType(filenameExtension: ext)?.preferredMIMEType { return type }
             #endif
@@ -41,8 +33,8 @@ struct ReleaseUploadAsset: Sendable {
         var paths: [(URL, String)] = []
         // Upstream expands unlabeled paths first; labeled paths are literal.
         for argument in arguments where !argument.contains("#") {
-            let matches = try await expand(Shell.resolve(argument))
-            guard !matches.isEmpty else { throw ValidationError("no matches found for `\(argument)`") }
+            let matches = try await expand(argument)
+            guard !matches.isEmpty else { throw ReleaseUploadError.noMatches(argument) }
             paths += matches.map { ($0, "") }
         }
         for argument in arguments where argument.contains("#") {
@@ -62,19 +54,23 @@ struct ReleaseUploadAsset: Sendable {
         return assets
     }
 
-    private static func expand(_ url: URL) async throws -> [URL] {
-        guard url.path.contains(where: { "*?[\\".contains($0) }) else { return [url] }
-        let parent = url.deletingLastPathComponent()
-        if parent == url { return [url] }
-        let directories = try await expand(parent)
-        let pattern = try globRegex(url.lastPathComponent)
+    private static func expand(_ argument: String) async throws -> [URL] {
+        // Resolve only the literal prefix. A cwd or mapped host path can itself
+        // contain glob metacharacters, which are never part of the pattern.
+        guard argument.contains(where: { "*?[\\".contains($0) }) else {
+            let url = Shell.resolve(argument.isEmpty ? "." : argument)
+            try await Shell.authorize(url)
+            guard (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil else { return [] }
+            return [url]
+        }
+        let path = argument as NSString
+        let pattern = try globRegex(path.lastPathComponent)
+        let directories = try await expand(path.deletingLastPathComponent)
         var matches: [URL] = []
         for directory in directories {
             try await Shell.authorize(directory)
-            guard let entries = try? FileManager.default.contentsOfDirectory(at: directory,
-                                                                            includingPropertiesForKeys: nil) else {
-                continue
-            }
+            guard let entries = try? FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: nil) else { continue }
             matches += entries.filter { pattern.firstMatch(in: $0.lastPathComponent,
                 range: NSRange($0.lastPathComponent.startIndex..., in: $0.lastPathComponent)) != nil }
         }
@@ -89,7 +85,7 @@ struct ReleaseUploadAsset: Sendable {
             case "*": result += ".*"
             case "?": result += "."
             case "\\":
-                guard let next = iterator.next() else { throw ValidationError("syntax error in pattern") }
+                guard let next = iterator.next() else { throw ReleaseUploadError.invalidPattern }
                 result += NSRegularExpression.escapedPattern(for: String(next))
             case "[":
                 result += "["
@@ -98,10 +94,11 @@ struct ReleaseUploadAsset: Sendable {
                     result.append(next)
                     if next == "]" { closed = true; break }
                 }
-                guard closed else { throw ValidationError("syntax error in pattern") }
+                guard closed else { throw ReleaseUploadError.invalidPattern }
             default: result += NSRegularExpression.escapedPattern(for: String(char))
             }
         }
-        return try NSRegularExpression(pattern: result + "$")
+        do { return try NSRegularExpression(pattern: result + "$") }
+        catch { throw ReleaseUploadError.invalidPattern }
     }
 }
