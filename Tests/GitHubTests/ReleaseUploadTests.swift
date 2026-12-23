@@ -100,9 +100,10 @@ extension HTTPMockedNetworkTests {
             #expect(server.requests.isEmpty)
         }
 
-        @Test func expandsGlobsAndUsesUpstreamMIMETypes() async throws {
+        @Test(arguments: ["*.zip", "./*.zip", "nested/*.zip", "nested/../*.zip"])
+        func expandsGlobsAndUsesUpstreamMIMETypes(pattern: String) async throws {
             let server = Self.server()
-            try await Self.run(["v1", "*.zip"], server: server)
+            try await Self.run(["v1", pattern], server: server)
             #expect(server.rest.filter { $0.method == "POST" }.count == 1)
             #expect(ReleaseUploadAsset(url: URL(fileURLWithPath: "a.TAR.GZ"), label: "").contentType
                     == "application/x-gtar")
@@ -245,6 +246,9 @@ extension HTTPMockedNetworkTests {
             for name in ["asset.zip", "notes.txt", "app-1.0.0+5.apk"] {
                 try Data([0, 1, 255]).write(to: root.appendingPathComponent(name))
             }
+            let nested = root.appendingPathComponent("nested", isDirectory: true)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            try Data([0, 1, 255]).write(to: nested.appendingPathComponent("asset.zip"))
             var environment = Environment()
             environment.workingDirectory = root.path
             let shell = Shell(stdout: OutputSink(), stderr: OutputSink(), environment: environment)

@@ -58,7 +58,9 @@ struct ReleaseUploadAsset: Sendable {
         // Resolve only the literal prefix. A cwd or mapped host path can itself
         // contain glob metacharacters, which are never part of the pattern.
         guard argument.contains(where: { "*?[\\".contains($0) }) else {
-            let url = Shell.resolve(argument.isEmpty ? "." : argument)
+            // Windows directory enumeration needs the canonical directory URL,
+            // rather than a URL ending in `/.` from a basename-only glob.
+            let url = (argument.isEmpty ? Shell.currentDirectory : Shell.resolve(argument)).standardizedFileURL
             try await Shell.authorize(url)
             guard (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil else { return [] }
             return [url]
