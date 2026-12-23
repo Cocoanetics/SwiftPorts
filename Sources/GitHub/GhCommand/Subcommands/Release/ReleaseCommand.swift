@@ -9,6 +9,7 @@ struct ReleaseCommand: AsyncParsableCommand {
             ReleaseView.self,
             ReleaseDownload.self,
             ReleaseCreate.self,
+            ReleaseUpload.self,
             ReleaseEdit.self,
             ReleaseDelete.self,
         ]
