@@ -2,7 +2,8 @@ import Foundation
 
 /// Forces a stalled fixture loose if a test has not finished within `seconds`, so a regression
 /// fails instead of hanging the suite. Runs on its own OS thread, independent of the cooperative
-/// pool and of the code under test. Tests assert it was never needed.
+/// pool and of the code under test. Tests assert it was never needed, so `seconds` must leave a
+/// heavily loaded runner room to finish a cancellation that works (#354).
 final class FixtureWatchdog: @unchecked Sendable {
     private let finished = DispatchSemaphore(value: 0)
     private let lock = NSLock()

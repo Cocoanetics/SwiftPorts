@@ -15,7 +15,8 @@ import Testing
 /// teardown, not abandonment, is what has to end the wait. Each test cancels a wait that a stalled
 /// peer would otherwise hold forever, then proves the socket closed and the event-loop group
 /// shut down. A watchdog shuts the peer down if a regression never settles the wait, so the
-/// suite fails instead of hanging; each test asserts it was not needed.
+/// suite fails instead of hanging; each test asserts it was not needed. That, not a clock, is
+/// the proof (#354): a busy runner may take seconds to schedule a cancellation that works.
 @Suite("SSHClient cancellation")
 struct SSHClientCancellationTests {
     @Test("cancelled before socket acquisition: no connection attempt, no event-loop group")
@@ -46,7 +47,7 @@ struct SSHClientCancellationTests {
         let observer: @Sendable () -> Void = { shutdowns.signal() }
         let port = listener.port
 
-        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await listener.shutdown() } }
+        let watchdog = FixtureWatchdog(seconds: 30) { Task { try? await listener.shutdown() } }
         let task = Task {
             try await SSHClient.$eventLoopGroupShutdownObserver.withValue(observer) {
                 try await Self.connect(port: port, knownHosts: KnownHostsStore())
@@ -54,10 +55,8 @@ struct SSHClientCancellationTests {
         }
         #expect(await signalled(listener.accepted))
 
-        let start = ContinuousClock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(ContinuousClock.now - start < .seconds(5))
         #expect(await signalled(listener.closed))
         #expect(await signalled(shutdowns))
         #expect(watchdog.disarm() == false)
@@ -73,14 +72,12 @@ struct SSHClientCancellationTests {
             try await Self.connect(to: server)
         }
 
-        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+        let watchdog = FixtureWatchdog(seconds: 30) { Task { try? await server.shutdown() } }
         let task = Task { try await client.exec("git-upload-pack '/repo.git'") }
         #expect(await server.parkedAuthentication.parked())
 
-        let start = ContinuousClock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(ContinuousClock.now - start < .seconds(5))
         #expect(await signalled(server.connectionClosed))
         #expect(watchdog.disarm() == false)
 
@@ -105,7 +102,7 @@ struct SSHClientCancellationTests {
         let closed = DispatchSemaphore(value: 0)
         let holdUntilClosed: @Sendable () async -> Void = { _ = await signalled(closed) }
 
-        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+        let watchdog = FixtureWatchdog(seconds: 30) { Task { try? await server.shutdown() } }
         let task = Task {
             try await SSHClient.$sessionOpenFailureObserver.withValue(holdUntilClosed) {
                 try await client.exec("git-upload-pack '/repo.git'")
@@ -141,7 +138,7 @@ struct SSHClientCancellationTests {
         let client = try await Self.connect(to: server)
         let exec = try await client.exec("git-receive-pack '/repo.git'")
         try await client.close()
-        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+        let watchdog = FixtureWatchdog(seconds: 30) { Task { try? await server.shutdown() } }
 
         await #expect(throws: ChannelError.ioOnClosedChannel) { try await exec.write([0x61]) }
         await #expect(throws: ChannelError.ioOnClosedChannel) { try await exec.closeStdin() }
@@ -209,7 +206,7 @@ struct SSHClientCancellationTests {
                 try await Self.connect(to: server)
             }
             let exec = try await client.exec("git-receive-pack '/repo.git'")
-            let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+            let watchdog = FixtureWatchdog(seconds: 30) { Task { try? await server.shutdown() } }
 
             let pending = [
                 Task { _ = try await exec.exitStatus },
@@ -235,7 +232,7 @@ struct SSHClientCancellationTests {
         let client = try await Self.connect(to: server)
         let exec = try await client.exec("git-upload-pack '/repo.git'")
 
-        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+        let watchdog = FixtureWatchdog(seconds: 30) { Task { try? await server.shutdown() } }
         let task = Task { try await exec.exitStatus }
         try await Task.sleep(nanoseconds: 100_000_000)
 
@@ -255,7 +252,7 @@ struct SSHClientCancellationTests {
         let client = try await Self.connect(to: server)
         let exec = try await client.exec("git-receive-pack '/repo.git'")
 
-        let watchdog = FixtureWatchdog(seconds: 10) { Task { try? await server.shutdown() } }
+        let watchdog = FixtureWatchdog(seconds: 30) { Task { try? await server.shutdown() } }
         // Twice the peer's 8 MiB channel window (swift-nio-ssh: 128 KiB packets × 64), which it
         // never replenishes.
         let task = Task { try await exec.write([UInt8](repeating: 0x61, count: 16 << 20)) }

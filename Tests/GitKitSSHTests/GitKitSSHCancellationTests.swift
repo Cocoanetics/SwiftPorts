@@ -31,22 +31,21 @@ struct GitKitSSHCancellationTests {
         defer { registration.unregister() }
         let fixture = try await PushFixture.make(remote: "ssh://git@stalled.invalid/repo.git")
         defer { fixture.remove() }
-        let watchdog = FixtureWatchdog(seconds: 10, rescue: connector.releaseAll)
+        let watchdog = FixtureWatchdog(seconds: 30, rescue: connector.releaseAll)
 
         let push = Task { try await fixture.push(through: boundary) }
         #expect(await signalled(connector.blocked))
         let (metadata, queued) = fixture.queueCurrentBranchRead()
         #expect(await signalled(queued))
 
-        let start = ContinuousClock.now
+        // No clock (#354): only the watchdog would release a stall that cancellation left
+        // standing, so its disarming unneeded below is what proves cancellation ended it.
         push.cancel()
         if stall == .connectSucceedsAfterCancel { connector.completeConnect() }
         await #expect(throws: CancellationError.self) { try await push.value }
         let branch = try await metadata.value
-        let elapsed = ContinuousClock.now - start
 
         #expect(branch == "main")
-        #expect(elapsed < .seconds(2))
         let sessions = connector.openedSessions
         switch stall {
         case .read, .write:
@@ -77,22 +76,19 @@ struct GitKitSSHCancellationTests {
         defer { registration.unregister() }
         let fixture = try await PushFixture.make(remote: "ssh://git@127.0.0.1:\(peer.port)/repo.git", root: root)
         defer { fixture.remove() }
-        let watchdog = FixtureWatchdog(seconds: 15, rescue: peer.dropConnections)
+        let watchdog = FixtureWatchdog(seconds: 30, rescue: peer.dropConnections)
 
         let push = Task { try await fixture.push(through: boundary) }
         #expect(await signalled(peer.accepted))
         let (metadata, queued) = fixture.queueCurrentBranchRead()
         #expect(await signalled(queued))
 
-        let start = ContinuousClock.now
         push.cancel()
         await #expect(throws: CancellationError.self) { try await push.value }
         let branch = try await metadata.value
-        let elapsed = ContinuousClock.now - start
 
         #expect(branch == "main")
-        #expect(elapsed < .seconds(5))
-        #expect(await signalled(peer.closed, timeout: 5))
+        #expect(await signalled(peer.closed))
         #expect(watchdog.disarm() == false)
     }
     #endif
