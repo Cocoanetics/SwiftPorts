@@ -401,7 +401,9 @@ struct BoundedRawResponseTests {
 
     @Test(.timeLimit(.minutes(1)))
     func cancellationEndsTheRequestInsteadOfHanging() async throws {
-        let api = client { _ in (200, [:], Array(repeating: Self.chunk, count: 64)) }
+        // Held after the first chunk until stopped (#354), so a busy runner cannot deliver
+        // the whole body before the cancellation lands.
+        let api = client(holdingAfterFirstChunk: true) { _ in (200, [:], Array(repeating: Self.chunk, count: 64)) }
         for delay in [0, 1, 5] {
             let task = Task {
                 try await api.raw(method: .get, path: "projects/1/jobs/2/artifacts/big.log",
