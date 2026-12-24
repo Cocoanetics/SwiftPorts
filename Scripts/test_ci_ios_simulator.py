@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -109,6 +110,81 @@ class SimulatorTests(unittest.TestCase):
         self.assertIn("platform=iOS Simulator,id=" + UDID, commands[test])
         self.assertEqual(run.call_args_list[shutdown].kwargs["timeout"], 60)
 
+    def test_build_makes_only_what_the_test_run_needs(self):
+        with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
+            ci.test()
+        build = next(call.args for call in run.call_args_list if "build-for-testing" in call.args)
+        self.assertEqual(build[build.index("-jobs") + 1], "2")
+        for setting in ("COMPILER_INDEX_STORE_ENABLE=NO", "ONLY_ACTIVE_ARCH=YES",
+                        "GCC_GENERATE_DEBUGGING_SYMBOLS=NO", "DEBUG_INFORMATION_FORMAT=dwarf"):
+            self.assertIn(setting, build)
+
+    def test_telemetry_keeps_sampling_through_the_build_and_the_test_run(self):
+        sampled = threading.Event()
+        covered = []
+
+        def snapshot():
+            sampled.set()
+            return "[telemetry] summary", "=== details"
+
+        with tempfile.TemporaryDirectory() as directory, self.simulate() as run:
+            simulated = run.side_effect
+
+            def observe(*command, **kwargs):
+                for phase in ("build-for-testing", "test-without-building"):
+                    if phase in command:
+                        sampled.clear()
+                        if sampled.wait(10):
+                            covered.append(phase)
+                return simulated(*command, **kwargs)
+
+            run.side_effect = observe
+            output = io.StringIO()
+            with patch.object(ci, "snapshot", snapshot), patch.object(ci, "TELEMETRY_INTERVAL", 0.01), \
+                    patch.dict(os.environ, {"RUNNER_TEMP": directory}), contextlib.redirect_stdout(output):
+                self.assertEqual(ci.main(), 0)
+            recorded = Path(directory, ci.TELEMETRY_FILE).read_text()
+        self.assertEqual(covered, ["build-for-testing", "test-without-building"])
+        self.assertIn("=== details", recorded)
+        self.assertIn("[telemetry] summary", output.getvalue())
+
+    def test_failing_telemetry_does_not_fail_the_job(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, self.simulate(), \
+                patch.object(ci, "snapshot", side_effect=OSError("no process table")), \
+                patch.dict(os.environ, {"RUNNER_TEMP": directory}), contextlib.redirect_stdout(output):
+            self.assertEqual(ci.main(), 0)
+        self.assertIn("Telemetry failed: no process table", output.getvalue())
+
+    def test_snapshot_reports_memory_swap_and_the_ten_largest_processes(self):
+        listing = "".join(f"{pid} 1 {pid}.5 {pid * 1024} 0:01.00 /usr/bin/tool{pid}\n"
+                          for pid in range(1, 21))
+        listing += "30 24137 0.0 512 5:19.95 /Runtime Root/usr/libexec/apsd\n"
+        outputs = {
+            "sysctl": "vm.swapusage: total = 0.00M  used = 0.00M\n",
+            "vm_stat": "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+                       "Pages free:                     6400.\n"
+                       "Pages occupied by compressor:  64000.\n"
+                       "Swapouts:                        384.\n",
+            "ps": listing,
+        }
+        with patch.object(ci, "measure", side_effect=lambda *command: outputs[command[0]]), \
+                patch.object(ci.os, "getloadavg", return_value=(423.4, 412.0, 338.1)):
+            summary, details = ci.snapshot()
+        self.assertIn("load 423/412/338, free 100 MB, compressor 1000 MB, swapouts 384", summary)
+        self.assertIn("CPU: tool20 20%", summary)
+        self.assertIn("memory: tool20 20 MB", summary)
+        self.assertIn("vm.swapusage", details)
+        self.assertEqual(details.count("tool11"), 2)
+        self.assertNotIn("tool10", details)
+        self.assertIn("apsd", details.split("Jobs disabled for the simulator boot:")[1])
+
+    def test_stuck_telemetry_command_is_bounded(self):
+        with patch.object(ci, "TELEMETRY_COMMAND_TIMEOUT", 0.05):
+            self.assertIn("timed out after 0.05s",
+                          ci.measure(sys.executable, "-c", "import time; time.sleep(30)"))
+        self.assertIn("missing-tool failed", ci.measure("missing-tool"))
+
     def test_boot_disables_the_jobs_that_flooded_the_runner(self):
         # Job 154750930198: chronod's widget extensions, plus diagnosticd and
         # apsd, were what `top` showed after boot. Flags follow the device,
@@ -164,7 +240,8 @@ class SimulatorTests(unittest.TestCase):
         for fail in ("boot", "-resolvePackageDependencies",
                      "-showdestinations", "build-for-testing", "test-without-building"):
             output = io.StringIO()
-            with self.simulate(fail=(fail,)) as run, patch.dict(os.environ, {"ImageVersion": "20261119.0378.1"}):
+            with self.simulate(fail=(fail,)) as run, patch.object(ci, "Telemetry"), \
+                    patch.dict(os.environ, {"ImageVersion": "20261119.0378.1"}):
                 with contextlib.redirect_stdout(output):
                     self.assertEqual(ci.main(), 1)
             self.assertIn("::error::", output.getvalue())

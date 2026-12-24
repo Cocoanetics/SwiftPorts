@@ -163,6 +163,15 @@ jobs:
         run: python3 -B -m unittest discover -s Scripts -p 'test_ci_ios_simulator.py' -v
       - name: Test (iOS Simulator)
         run: python3 -B Scripts/ci-ios-simulator.py
+      - name: Upload runner telemetry
+        # Load, memory, swap and the busiest processes every 30 s (#344).
+        if: failure() || cancelled()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-telemetry-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/SwiftPorts-iOS-telemetry.log
+          if-no-files-found: ignore
 
   build-linux:
     # Linux: full build + test, parity with Apple platforms.
