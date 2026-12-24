@@ -149,6 +149,29 @@ connection has `idleTimeout` (default 30 s) to deliver its next complete
 request. Signing is never cut off, so a slow Keychain prompt still finishes.
 Nothing logs request data. The server is unavailable on Windows.
 
+`onSignature` (issue #358) tells the host which process asked for each
+signature. `ssh-agent` has no counterpart: it reads only the peer's uid.
+
+```swift
+let agent = try await SSHAgentServer.start(socketPath: socketPath, identities: identities) { request in
+    let client = request.peerPID.map { "pid \($0)" } ?? "unknown process"
+    log("\(client), \(request.fingerprint): \(request.result)") // pid 4711, SHA256:…: signed
+}
+```
+
+- The report is an `SSHAgentSignatureRequest`: the key's SHA-256 fingerprint,
+  the client's process ID, and `signed` or `refused`. The data to be signed is
+  not part of it, so a log can't leak it.
+- The process ID is read when the connection is accepted, with `LOCAL_PEERPID`
+  on Darwin and `SO_PEERCRED` on Linux and Android. It is nil when the platform
+  can't tell, and the request is answered all the same.
+- `refused` means the client got `SSH_AGENT_FAILURE`, because the key isn't
+  listed or its identity failed to sign. That includes keys of a type the agent
+  can't serve, such as RSA. A malformed request isn't reported. Neither is a
+  client dropped for its uid, which never gets to ask.
+- The observer runs before the reply goes out, so a slow one holds up its own
+  client. It hears the outcome and can't change it.
+
 Tests:
 
 - A throwaway `sshd` accepts an in-memory P-256 identity through a GitKitSSH
@@ -159,6 +182,9 @@ Tests:
   SSHKit.
 - `ssh-keygen -Y verify -n git` accepts external-identity SSHSIG output.
 - CryptoKit verifies agent signatures, raw and DER.
+- `ssh-add -T` clients, each a process of its own, are reported with their own
+  process ID, also with two requests in hand at once. A key that isn't listed
+  and an identity that declines are reported as refused.
 - A wrong uid (skipped as root), an oversized or an empty message, and an
   idle timeout all close the connection.
 - The socket and directory have the right modes, and stale-socket and

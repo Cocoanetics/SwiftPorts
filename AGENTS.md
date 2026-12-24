@@ -48,7 +48,9 @@ Issue #349 adds two ways for a host to hand SSHKit keys without key files:
 - **External identities.** `SSHExternalIdentity` (P-256 public key, comment,
   `sign(data)`) never hands SSHKit the private key. It backs `SSHAgentServer`,
   a read-only `ssh-agent` on a Unix socket for system OpenSSH, and
-  `SSHSignature(signing:namespace:identity:)` for SSHSIG.
+  `SSHSignature(signing:namespace:identity:)` for SSHSIG. The server's
+  `onSignature` reports each request's key fingerprint, client pid and outcome,
+  never the data to be signed (issue #358).
 
 SSHKit has no Keychain code, and `InMemorySSHExternalIdentity` is for tests.
 The agent server is not available on Windows. See Docs/SSH.md.
