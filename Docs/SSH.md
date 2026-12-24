@@ -313,9 +313,13 @@ finishes opening after cancellation won is closed by the bridge's
 `onDiscard`, never handed to libgit2. The libgit2 turn is released
 once the native operation has unwound. `GitKitSSHCancellationTests`
 checks this for a real `Repository.push` and a plain `GitClient.push`,
-each stalled on read, write and connect. A queued operation reads the
-repository's branch within 2 seconds of the cancel, or 5 seconds over
-a real loopback socket.
+each stalled on read, write and connect, and in the handshake over a
+real loopback socket. The cancelled push throws `CancellationError`, a
+stalled session is aborted and closed (over loopback, the peer sees its
+connection close), and an operation queued behind the push reads the
+repository's branch. The tests don't measure how long that takes: a
+watchdog ends any stall that cancellation leaves standing, and they
+assert that it was never needed.
 
 A cancelled push can leave the remote in an indeterminate state: the
 peer may already have received, and applied, part of it. Nothing
