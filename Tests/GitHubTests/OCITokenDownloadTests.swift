@@ -38,8 +38,8 @@ extension HTTPMockedNetworkTests {
             let progress = TestLockedBox(OCITokenStreamProtocol.Progress())
             let (events, continuation) = AsyncStream<Void>.makeStream()
             OCITokenStreamProtocol.nextStream.withLock {
-                $0 = .init(status: status, bytes: 128 * 1024, progress: progress,
-                           onEnd: { continuation.yield(); continuation.finish() })
+                $0 = .init(status: status, bytes: OCITokenDownload.maximumBytes + 1, progress: progress,
+                           onEnd: { continuation.yield(); continuation.finish() }, holdsOpen: true)
             }
             let session = session()
             defer { session.invalidateAndCancel() }
@@ -48,11 +48,10 @@ extension HTTPMockedNetworkTests {
             await #expect(throws: AttestationError("token response exceeds 65536 bytes")) {
                 try await OCITokenDownload.data(for: URLRequest(url: url), session: session, redirects: policy)
             }
+            // The stream stays open past the limit until stopped (#354): a download that
+            // never cancels it waits here until the suite's time limit fails the test.
             for await _ in events { break }
-            let result = progress.withLock { $0 }
-            #expect(result.stopped)
-            #expect(!result.finished)
-            #expect(result.emittedBytes < 128 * 1024)
+            #expect(progress.withLock { $0.stopped })
         }
 
         @Test(arguments: [0, 65535, 65536])

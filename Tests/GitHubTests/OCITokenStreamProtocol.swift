@@ -4,12 +4,12 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// A paced response without Content-Length. Cancellation stops production;
-/// tests can distinguish stopping early from buffering until the stream ends.
+/// A paced response without Content-Length. Cancellation stops production.
+/// A stream that `holdsOpen` never finishes after its body: only `stopLoading`
+/// ends it, so no amount of runner load lets it complete before cancellation.
 final class OCITokenStreamProtocol: URLProtocol {
     struct Progress {
         var emittedBytes = 0
-        var finished = false
         var stopped = false
     }
     struct Stream: Sendable {
@@ -17,6 +17,7 @@ final class OCITokenStreamProtocol: URLProtocol {
         let bytes: Int
         let progress: TestLockedBox<Progress>
         let onEnd: @Sendable () -> Void
+        var holdsOpen = false
     }
 
     static let nextStream = TestLockedBox<Stream?>(nil)
@@ -44,10 +45,10 @@ final class OCITokenStreamProtocol: URLProtocol {
             let count = stream.progress.withLock { progress in
                 let count = min(16 * 1024, stream.bytes - progress.emittedBytes)
                 progress.emittedBytes += count
-                if count == 0 { progress.finished = true }
                 return count
             }
             if count == 0 {
+                guard !stream.holdsOpen else { return false }
                 loader.client?.urlProtocolDidFinishLoading(loader)
                 stream.onEnd()
                 return false
