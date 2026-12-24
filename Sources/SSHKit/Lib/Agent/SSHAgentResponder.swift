@@ -1,6 +1,16 @@
 #if !os(Windows)
 import Foundation
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#elseif canImport(Android)
+import Android
+#endif
+
 /// `ssh-agent.c`'s `process_message` for a read-only agent: answers one request body (the type
 /// byte and its contents, without the length prefix) with one reply body. Only
 /// `SSH_AGENTC_REQUEST_IDENTITIES` and `SSH_AGENTC_SIGN_REQUEST` succeed; every other type,
@@ -14,12 +24,14 @@ struct SSHAgentResponder: Sendable {
     static let signResponse: UInt8 = 14
 
     let identities: SSHAgentServer.Identities
+    var onSignature: SSHAgentServer.SignatureObserver?
 
-    func reply(to request: [UInt8]) async -> [UInt8] {
+    /// `peerPID` is the requesting client's, for `onSignature`.
+    func reply(to request: [UInt8], peerPID: pid_t? = nil) async -> [UInt8] {
         var reader = SSHWireReader(Array(request.dropFirst()))
         switch request.first {
         case Self.requestIdentities: return await identitiesAnswer()
-        case Self.signRequest: return await sign(&reader)
+        case Self.signRequest: return await sign(&reader, peerPID: peerPID)
         default: return [Self.failure]
         }
     }
@@ -39,17 +51,21 @@ struct SSHAgentResponder: Sendable {
     /// `process_sign_request2`: string key blob, string data, uint32 flags. A malformed request,
     /// a key not listed, or a failed signature answers `SSH_AGENT_FAILURE`; the signed data is
     /// never logged. The `SSH_AGENT_RSA_SHA2_*` flags only pick RSA algorithms
-    /// (`agent_decode_alg`), so an ECDSA key ignores them.
-    private func sign(_ reader: inout SSHWireReader) async -> [UInt8] {
-        guard let blob = try? reader.readString(),
-              let key = try? SSHPublicKey(blob: Data(blob)),
+    /// (`agent_decode_alg`), so an ECDSA key ignores them. `onSignature` hears of every request
+    /// that isn't malformed, for whatever key, before its reply goes out.
+    private func sign(_ reader: inout SSHWireReader, peerPID: pid_t?) async -> [UInt8] {
+        guard let blob = try? Data(reader.readString()),
               let data = try? reader.readString(),
-              (try? reader.readUInt32()) != nil,
-              let identity = try? await identities().first(where: { $0.sshPublicKey == key }),
-              let signature = try? await identity.sign(Data(data)).blob()
+              (try? reader.readUInt32()) != nil
         else {
             return [Self.failure]
         }
+        let identity = try? await identities().first(where: { $0.sshPublicKey.blob == blob })
+        let signature = try? await identity?.sign(Data(data)).blob()
+        await onSignature?(SSHAgentSignatureRequest(
+            fingerprint: SSHPublicKey.sha256Fingerprint(ofBlob: blob), peerPID: peerPID,
+            result: signature == nil ? .refused : .signed))
+        guard let signature else { return [Self.failure] }
         var writer = SSHWireWriter(bytes: [Self.signResponse])
         writer.string(signature)
         return writer.bytes

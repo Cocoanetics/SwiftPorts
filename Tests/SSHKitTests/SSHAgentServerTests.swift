@@ -88,6 +88,33 @@ struct SSHAgentServerTests {
         }
     }
 
+    @Test func signRequestsAreReportedWithThePeerPIDButNotTheData() async throws {
+        let log = SignatureLog()
+        let responder = SSHAgentResponder(identities: identities, onSignature: { await log.append($0) })
+        let data = Array("payload".utf8)
+        #expect(try verifyWithCryptoKit(await responder.reply(to: signRequest(data), peerPID: 4242), data: data))
+        // A platform that can't tell the pid passes nil, and the signature still works.
+        #expect(try verifyWithCryptoKit(await responder.reply(to: signRequest(data), peerPID: nil), data: data))
+        // SSHKit doesn't read RSA keys, but a request for one is refused and reported like any
+        // other. The key is from `ssh-keygen -t rsa -b 1024`, its fingerprint from `ssh-keygen -l`.
+        let rsa = try #require(Data(base64Encoded:
+            "AAAAB3NzaC1yc2EAAAADAQABAAAAgQDnKXOfliULfj+RUQYcf1JMouMfUv1d16BwcNlJ/5ptdy2QYcQZ"
+            + "v+fww94G4FpklsDEjZ64+fT+7u9xDaw9HEo3lbQgA9TwA7YoI9lcwJ/+3fWoh5svRihPK9tipIDXYbKQ"
+            + "3Jcd1vzP6W9ABHcV09nbvPhtlvCG1Z7l8q4clrVp+w=="))
+        #expect(await responder.reply(to: signRequest(data, blob: rsa), peerPID: 7) == [5])
+        // Neither a listing nor a request that is cut short is reported.
+        _ = await responder.reply(to: [11], peerPID: 4242)
+        _ = await responder.reply(to: [13, 0, 0], peerPID: 4242)
+        let requests = await log.requests
+        #expect(requests.map(\.peerPID) == [4242, nil, 7])
+        let ours = SSHPublicKey(p256: key.publicKey).sha256Fingerprint
+        #expect(requests.map(\.fingerprint) == [ours, ours, "SHA256:N3QnsuLGSvNxF7Vq7tczCU/8qughlKWtA5dRMaPnFjc"])
+        #expect(requests.map(\.result) == [.signed, .signed, .refused])
+        // The key, the client and the outcome: never the data that was signed.
+        let fields = Mirror(reflecting: try #require(requests.first)).children.map(\.label)
+        #expect(fields == ["fingerprint", "peerPID", "result"])
+    }
+
     @Test func peerUIDPolicyMatchesSSHAgent() {
         #expect(SSHAgentPeerCredentials.permits(peerUID: 501, agentUID: 501))
         #expect(SSHAgentPeerCredentials.permits(peerUID: 0, agentUID: 501))

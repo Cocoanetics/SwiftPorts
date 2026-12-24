@@ -69,7 +69,10 @@ public struct SSHPublicKey: Sendable, Equatable {
         algorithm + " " + blob.base64EncodedString() + (comment.isEmpty ? "" : " " + comment)
     }
 
-    public var sha256Fingerprint: String {
+    public var sha256Fingerprint: String { Self.sha256Fingerprint(ofBlob: blob) }
+
+    /// The fingerprint of any key's wire blob, also of a type SSHKit can't read.
+    static func sha256Fingerprint(ofBlob blob: Data) -> String {
         "SHA256:" + Data(SHA256.hash(data: blob)).base64EncodedString().replacingOccurrences(of: "=", with: "")
     }
 

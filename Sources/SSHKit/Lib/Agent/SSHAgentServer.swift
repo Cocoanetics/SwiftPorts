@@ -24,6 +24,9 @@ import Android
 public final class SSHAgentServer: Sendable {
     /// The keys to serve, asked for on every request so the host can add and remove them.
     public typealias Identities = @Sendable () async throws -> [any SSHExternalIdentity]
+    /// Hears of every signature request, signed or refused, before its reply goes out, so a host
+    /// can log which process asked. A malformed one is not reported.
+    public typealias SignatureObserver = @Sendable (SSHAgentSignatureRequest) async -> Void
 
     public let socketPath: String
     private let channel: Channel
@@ -38,34 +41,43 @@ public final class SSHAgentServer: Sendable {
     }
 
     /// Listens on `socketPath`. A connection that, while no request of it is being answered,
-    /// doesn't deliver a complete request within `idleTimeout` is closed.
+    /// doesn't deliver a complete request within `idleTimeout` is closed. `onSignature` is told
+    /// of each signature request with the process ID its client had when the connection was
+    /// accepted: `LOCAL_PEERPID` on Darwin, `SO_PEERCRED` on Linux and Android.
     public static func start(
-        socketPath: String, idleTimeout: Duration = .seconds(30), identities: @escaping Identities
+        socketPath: String, idleTimeout: Duration = .seconds(30), identities: @escaping Identities,
+        onSignature: SignatureObserver? = nil
     ) async throws -> SSHAgentServer {
-        try await start(socketPath: socketPath, idleTimeout: idleTimeout, agentUID: getuid(), identities: identities)
+        try await start(
+            socketPath: socketPath, idleTimeout: idleTimeout, agentUID: getuid(), identities: identities,
+            onSignature: onSignature)
     }
 
     /// `agentUID` is the uid peers must match; a test seam for the wrong-uid refusal.
     static func start(
-        socketPath: String, idleTimeout: Duration, agentUID: uid_t, identities: @escaping Identities
+        socketPath: String, idleTimeout: Duration, agentUID: uid_t, identities: @escaping Identities,
+        onSignature: SignatureObserver? = nil
     ) async throws -> SSHAgentServer {
         let directory = (socketPath as NSString).deletingLastPathComponent
         let createdDirectory = try prepareDirectory(directory.isEmpty ? "." : directory)
         let connections = SSHAgentConnections()
-        let responder = SSHAgentResponder(identities: identities)
+        let responder = SSHAgentResponder(identities: identities, onSignature: onSignature)
         let timeout = TimeAmount(idleTimeout)
         let bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.backlog, value: 128) // SSH_LISTEN_BACKLOG
             .childChannelInitializer { channel in
-                SSHAgentPeerCredentials.effectiveUID(of: channel).flatMapThrowing { peerUID in
-                    guard SSHAgentPeerCredentials.permits(peerUID: peerUID, agentUID: agentUID) else {
-                        throw SSHAgentProtocolError.peerUIDMismatch
+                SSHAgentPeerCredentials.effectiveUID(of: channel)
+                    .and(SSHAgentPeerCredentials.processID(of: channel))
+                    .flatMapThrowing { peer in
+                        let (peerUID, peerPID) = peer
+                        guard SSHAgentPeerCredentials.permits(peerUID: peerUID, agentUID: agentUID) else {
+                            throw SSHAgentProtocolError.peerUIDMismatch
+                        }
+                        try channel.pipeline.syncOperations.addHandlers(
+                            ByteToMessageHandler(SSHAgentMessageDecoder()),
+                            SSHAgentConnectionHandler(responder: responder, idleTimeout: timeout, peerPID: peerPID))
+                        connections.insert(channel)
                     }
-                    try channel.pipeline.syncOperations.addHandlers(
-                        ByteToMessageHandler(SSHAgentMessageDecoder()),
-                        SSHAgentConnectionHandler(responder: responder, idleTimeout: timeout))
-                    connections.insert(channel)
-                }
             }
         do {
             let channel = try await bootstrap
