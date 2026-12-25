@@ -17,6 +17,7 @@ import time
 
 SIMULATOR_BOOT_TIMEOUT = 300
 SIMULATOR_SHUTDOWN_TIMEOUT = 60
+SIMULATOR_SERVICE_TIMEOUT = 30
 DESTINATION_DISCOVERY_TIMEOUT = 300
 PACKAGE_RESOLUTION_TIMEOUT = 1500
 TEST_SESSION_TIMEOUT = 1500
@@ -283,6 +284,34 @@ def available_runtime(sdk):
     return runtime
 
 
+def prepare_simulator(udid):
+    """Persist launchd overrides on this job's fresh device, then verify the test boot."""
+    # --disabledJob is accepted by simctl but leaves these jobs enabled on the
+    # affected image (#344). Disable them in launchd's persistent store instead.
+    # Do this immediately after boot, before chronod starts the widget flood.
+    run("xcrun", "simctl", "boot", udid, timeout=SIMULATOR_BOOT_TIMEOUT)
+    for job in DISABLED_BOOT_JOBS:
+        run("xcrun", "simctl", "spawn", udid, "launchctl", "disable", f"system/{job}",
+            timeout=SIMULATOR_SERVICE_TIMEOUT)
+    # Disabling prevents the next launch; it does not stop an existing process.
+    run("xcrun", "simctl", "shutdown", udid, timeout=SIMULATOR_SHUTDOWN_TIMEOUT)
+    run("xcrun", "simctl", "boot", udid, timeout=SIMULATOR_BOOT_TIMEOUT)
+    disabled = run("xcrun", "simctl", "spawn", udid, "launchctl", "print-disabled", "system",
+                   timeout=SIMULATOR_SERVICE_TIMEOUT, capture=True)
+    listing = run("xcrun", "simctl", "spawn", udid, "launchctl", "list",
+                  timeout=SIMULATOR_SERVICE_TIMEOUT, capture=True)
+    print(disabled, flush=True)
+    print(listing, flush=True)
+    for job in DISABLED_BOOT_JOBS:
+        if not re.search(r'"' + re.escape(job) + r'"\s*=>\s*true\b', disabled):
+            raise RuntimeError(f"Simulator service is not disabled: {job}")
+        for line in listing.splitlines():
+            fields = line.split()
+            if len(fields) == 3 and fields[2] == job and fields[0] != "-":
+                raise RuntimeError(f"Disabled simulator service is still running: {job}")
+    print("Verified disabled simulator services: " + ", ".join(DISABLED_BOOT_JOBS), flush=True)
+
+
 def test():
     sdk = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version", capture=True)
     runtime = available_runtime(sdk)
@@ -313,15 +342,10 @@ def test():
         raise RuntimeError(f"SDK {sdk} simulator {udid} is absent from eligible scheme destinations")
     destination = ("-destination", f"platform=iOS Simulator,id={udid}", "-destination-timeout", "60")
     run(*common, *destination, *SMALLER_BUILD, "build-for-testing", timeout=1500)
-    # A fresh device's first boot loads the runner for minutes: on image
-    # 20261216.0451.1 the load average neared 500, and resolving or building
-    # alongside it never finished (#344). Boot only for the test run, and
-    # leave off the jobs that flooded that boot. The device comes first:
-    # simctl treats a leading option as the device name. bootstatus hangs
-    # indefinitely on some images even after boot exits successfully.
-    run("xcrun", "simctl", "boot", udid,
-        *(f"--disabledJob={job}" for job in DISABLED_BOOT_JOBS),
-        timeout=SIMULATOR_BOOT_TIMEOUT)
+    # First-boot background work must not compete with package resolution or
+    # compilation. Only prepare the simulator after the build succeeds (#344).
+    # bootstatus hangs on some images; the test launch below is the readiness gate.
+    prepare_simulator(udid)
     # This is also the readiness gate for the simulator finishing that boot, so
     # the first test activity may take fifteen minutes. Afterwards, bound silent
     # stalls to five minutes while active suites can run longer. Keep a separate
