@@ -163,7 +163,7 @@ struct GitCommandResetOracleTests {
         ["--hard", "--", "file.txt"], ["--soft", "--", "file.txt"],
         ["file.txt", "--hard"], ["file.txt", "--soft"],
         ["file.txt", "--merge"], ["file.txt", "--keep"],
-        ["--hard", "HEAD", "--", "file.txt"], ["--soft", "--", "file.txt"],
+        ["--hard", "HEAD", "--", "file.txt"], ["--soft", "HEAD", "--", "file.txt"],
         ["HEAD^{tree}", "file.txt"], ["tree-tag", "file.txt"], ["commit-tag", "file.txt"],
         ["HEAD:file.txt", "file.txt"], ["HEAD:file.txt", "--", "file.txt"],
         ["nowhere"], ["both"], ["both", "file.txt"], ["both", "--"], ["--", "both"]
@@ -225,6 +225,99 @@ struct GitCommandResetOracleTests {
         try write("staged\n", to: "file.txt", in: repo)
         try await oracle.gitOK(["add", "."], in: repo)
         try await oracle.compare(["reset", tree, "file.txt"], in: repo, state: {
+            try await oracle.gitOK(["status", "--porcelain=v2", "--branch"], in: repo)
+        })
+    }
+
+    @Test(
+        "staged typechange is restored to the tree entry in both directions",
+        arguments: [
+            (false, ["reset", "file.txt"]),
+            (false, ["reset", "--", "file.txt"]),
+            (true, ["reset", "file.txt"]),
+            (true, ["reset", "--", "file.txt"])
+        ])
+    func stagedTypechange(symlinkInHead: Bool, arguments: [String]) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        // Case-sensitive diff preserves libgit2's DELETED-then-ADDED order when typechanges are split.
+        try await oracle.gitOK(["config", "core.ignorecase", "false"], in: repo)
+        let path = repo.appendingPathComponent("file.txt")
+        if symlinkInHead {
+            try FileManager.default.removeItem(at: path)
+            try FileManager.default.createSymbolicLink(atPath: path.path, withDestinationPath: "target")
+            try await oracle.gitOK(["add", "file.txt"], in: repo)
+            try await oracle.gitOK(["commit", "-qm", "symlink"], in: repo)
+            try FileManager.default.removeItem(at: path)
+            try write("regular\n", to: "file.txt", in: repo)
+        } else {
+            try FileManager.default.removeItem(at: path)
+            try FileManager.default.createSymbolicLink(atPath: path.path, withDestinationPath: "target")
+        }
+        try await oracle.gitOK(["add", "file.txt"], in: repo)
+        try await oracle.compare(arguments, in: repo, state: {
+            let status = try await oracle.gitOK(["status", "--porcelain=v2", "--branch"], in: repo)
+            let index = try await oracle.gitOK(["ls-files", "-s"], in: repo)
+            return status + index
+        })
+    }
+
+    @Test(
+        "pathspecs above the repository root fail and leave the index unchanged",
+        arguments: [
+            (false, [".."]), (false, ["--", ".."]),
+            (false, ["../file.txt"]), (false, ["--", "../file.txt"]),
+            (false, ["../missing.txt"]), (false, ["--", "../missing.txt"]),
+            (true, ["../.."]), (true, ["--", "../.."]),
+            (true, ["../../file.txt"]), (true, ["--", "../../file.txt"]),
+            (true, [".."]), (true, ["--", ".."])
+        ])
+    func parentTraversalPathspecs(inSubdirectory: Bool, arguments: [String]) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        let sub = repo.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try write("one\n", to: "file.txt", in: sub)
+        try await oracle.gitOK(["add", "."], in: repo)
+        try await oracle.gitOK(["commit", "-qm", "sub"], in: repo)
+        // Place a real file outside the repo so ../file.txt and ../../file.txt pass isFile without --.
+        try write("outside\n", to: "file.txt", in: oracle.root)
+        for directory in [repo, sub] {
+            try write("staged\n", to: "file.txt", in: directory)
+        }
+        try await oracle.gitOK(["add", "."], in: repo)
+        let cwd = inSubdirectory ? sub : repo
+        try await oracle.compare(["reset"] + arguments, in: cwd, fixture: oracle.root, state: {
+            try await oracle.gitOK(["status", "--porcelain=v2", "--branch"], in: repo)
+        })
+    }
+
+    @Test(
+        "literal and top empty pathspecs match git",
+        arguments: [
+            (false, [":(literal)."]), (false, ["--", ":(literal)."]),
+            (false, [":(literal)"]), (false, [":(literal)*"]),
+            (false, [":/"]), (false, [":(top)."]),
+            (true, [":(literal)."]), (true, [":(literal,top)."]), (true, [":/"])
+        ])
+    func literalAndTopEmptyPathspecs(inSubdirectory: Bool, arguments: [String]) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        let sub = repo.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try write("star\n", to: "*", in: repo)
+        try write("one\n", to: "file.txt", in: sub)
+        try await oracle.gitOK(["add", "."], in: repo)
+        try await oracle.gitOK(["commit", "-qm", "star and sub"], in: repo)
+        try write("staged\n", to: "file.txt", in: repo)
+        try write("staged\n", to: "*", in: repo)
+        try write("staged\n", to: "file.txt", in: sub)
+        try await oracle.gitOK(["add", "."], in: repo)
+        let cwd = inSubdirectory ? sub : repo
+        try await oracle.compare(["reset"] + arguments, in: cwd, fixture: oracle.root, state: {
             try await oracle.gitOK(["status", "--porcelain=v2", "--branch"], in: repo)
         })
     }

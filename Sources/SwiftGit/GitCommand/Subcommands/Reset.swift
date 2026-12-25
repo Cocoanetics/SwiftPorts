@@ -65,10 +65,11 @@ struct Reset: AsyncParsableCommand {
                 let warning = "warning: --mixed with paths is deprecated; use 'git reset -- <paths>' instead.\n"
                 Shell.current.stderr.write(Data(warning.utf8))
             }
-            guard try await Self.sourceResolves(target, paths: true, client: client) else {
-                throw CLIError.stderr("fatal: Could not parse object '\(target)'.", exitCode: 128)
+            do {
+                try await client.resetPaths(paths, from: target)
+            } catch let error as ResetPathError {
+                throw Self.pathError(error)
             }
-            try await Self.resetPaths(paths, from: target, client: client)
             if !quiet { try await Self.reportUnstagedChanges(from: client) }
             return
         }
@@ -183,6 +184,21 @@ struct Reset: AsyncParsableCommand {
             'git <command> [<revision>...] -- [<file>...]'
             """,
             exitCode: 128)
+    }
+
+    private static func pathError(_ error: ResetPathError) -> CLIError {
+        switch error {
+        case .emptyPathspec:
+            CLIError.stderr(
+                "fatal: empty string is not a valid pathspec. please use . instead if you meant to match all paths",
+                exitCode: 128)
+        case let .outsideRepository(argument, path, toplevel):
+            CLIError.stderr(
+                "fatal: \(argument): '\(path)' is outside repository at '\(toplevel)'",
+                exitCode: 128)
+        case let .cannotParseObject(target):
+            CLIError.stderr("fatal: Could not parse object '\(target)'.", exitCode: 128)
+        }
     }
 
     /// git's "Unstaged changes after reset:" block, printed only when something is unstaged.
