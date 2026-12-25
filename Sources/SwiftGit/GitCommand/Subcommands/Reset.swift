@@ -31,20 +31,22 @@ struct Reset: AsyncParsableCommand {
           help: "Move HEAD + reset index + reset working tree (destructive).")
     var hard: Bool = false
 
+    @Flag(name: [.customShort("q"), .customLong("quiet")],
+          help: "Report only errors.")
+    var quiet: Bool = false
+
     @Argument(parsing: .captureForPassthrough,
               help: "Optional <commit> followed by `-- <paths>`.")
     var rest: [String] = []
 
     func validate() throws {
-        let modeFlags = [soft, mixed, hard].filter { $0 }.count
-        if modeFlags > 1 {
-            throw ValidationError("--soft / --mixed / --hard are mutually exclusive")
-        }
+        _ = try invocation()
     }
 
     func run() async throws {
-        let (commitArg, paths) = Self.split(rest)
-        let target = commitArg ?? "HEAD"
+        let asked = try invocation()
+        let (mode, quiet, paths) = (asked.mode, asked.quiet, asked.paths)
+        let target = asked.commit ?? "HEAD"
         let client = CommandContext.gitClient()
 
         if !paths.isEmpty {
@@ -52,21 +54,10 @@ struct Reset: AsyncParsableCommand {
             // ignores them with a warning. We silently ignore to keep
             // exit codes clean.
             _ = try await client.reset(paths: paths, from: target)
-            // Real git follows up with "Unstaged changes after reset:"
-            // and the *full* unstaged status block (one `XY <path>` per
-            // entry). Now that we have status, we can emit the right
-            // thing instead of a hand-rolled stub.
-            let report = try await client.status()
-            let stderr = Shell.current.stderr
-            stderr.write(Data("Unstaged changes after reset:\n".utf8))
-            for entry in report.unstagedEntries {
-                let letter = entry.workdirState.letter
-                stderr.write(Data("\(letter)\t\(entry.path)\n".utf8))
-            }
+            if !quiet { try await Self.reportUnstagedChanges(from: client) }
             return
         }
 
-        let mode: ResetMode = soft ? .soft : (hard ? .hard : .mixed)
         let outcome: ResetOutcome
         do {
             outcome = try await client.reset(to: target, mode: mode)
@@ -78,10 +69,54 @@ struct Reset: AsyncParsableCommand {
                 exitCode: 128)
         }
 
-        // Output: silent for soft + mixed, summary line for hard.
+        if quiet { return }
+
+        // Hard reset prints git's HEAD summary. Soft stays silent.
         if case let .wholeTree(_, shortSHA, subject, mode) = outcome, mode == .hard {
             Shell.print("HEAD is now at \(shortSHA) \(subject)")
         }
+
+        // Mixed reset (the default) lists what is still unstaged, as git does.
+        if mode == .mixed {
+            try await Self.reportUnstagedChanges(from: client)
+        }
+    }
+
+    /// What the arguments ask for, once options after the commit are taken out of them.
+    private struct Invocation {
+        let mode: ResetMode
+        let quiet: Bool
+        let commit: String?
+        let paths: [String]
+    }
+
+    /// Reads the arguments. `.captureForPassthrough` stops parsing at the first
+    /// positional, so in `git reset HEAD~1 -q` the option is still in `rest`. One that this
+    /// command does not have is an error: without it the reset would do something else.
+    private func invocation() throws -> Invocation {
+        var quiet = quiet
+        var modes: Set<ResetMode> = []
+        if soft { modes.insert(.soft) }
+        if mixed { modes.insert(.mixed) }
+        if hard { modes.insert(.hard) }
+        let end = rest.firstIndex(of: "--") ?? rest.endIndex
+        var positionals: [String] = []
+        for token in rest[..<end] {
+            switch token {
+            case "-q", "--quiet": quiet = true
+            case "--soft": modes.insert(.soft)
+            case "--mixed": modes.insert(.mixed)
+            case "--hard": modes.insert(.hard)
+            case _ where token.hasPrefix("-") && token != "-":
+                throw ValidationError("Unknown option '\(token)'")
+            default: positionals.append(token)
+            }
+        }
+        if modes.count > 1 {
+            throw ValidationError("--soft / --mixed / --hard are mutually exclusive")
+        }
+        let (commit, paths) = Self.split(positionals + rest[end...])
+        return Invocation(mode: modes.first ?? .mixed, quiet: quiet, commit: commit, paths: paths)
     }
 
     /// Split into (optional commit-ish, paths). With `--`, anything
@@ -95,5 +130,15 @@ struct Reset: AsyncParsableCommand {
             return (pre.first, post)
         }
         return (args.first, [])
+    }
+
+    /// git's "Unstaged changes after reset:" block, printed only when something is unstaged.
+    private static func reportUnstagedChanges(from client: GitClient) async throws {
+        let lines = try await client.unstagedAfterReset()
+        guard !lines.isEmpty else { return }
+        Shell.print("Unstaged changes after reset:")
+        for line in lines {
+            Shell.print("\(line.letter)\t\(line.path)")
+        }
     }
 }
