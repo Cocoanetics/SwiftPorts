@@ -31,19 +31,20 @@ struct Reset: AsyncParsableCommand {
           help: "Move HEAD + reset index + reset working tree (destructive).")
     var hard: Bool = false
 
+    @Flag(name: [.customShort("q"), .customLong("quiet")],
+          help: "Report only errors.")
+    var quiet: Bool = false
+
     @Argument(parsing: .captureForPassthrough,
               help: "Optional <commit> followed by `-- <paths>`.")
     var rest: [String] = []
 
     func validate() throws {
-        let modeFlags = [soft, mixed, hard].filter { $0 }.count
-        if modeFlags > 1 {
-            throw ValidationError("--soft / --mixed / --hard are mutually exclusive")
-        }
+        _ = try invocation()
     }
 
     func run() async throws {
-        let (commitArg, paths) = Self.split(rest)
+        let (mode, quiet, commitArg, paths) = try invocation()
         let target = commitArg ?? "HEAD"
         let client = CommandContext.gitClient()
 
@@ -52,11 +53,10 @@ struct Reset: AsyncParsableCommand {
             // ignores them with a warning. We silently ignore to keep
             // exit codes clean.
             _ = try await client.reset(paths: paths, from: target)
-            try await Self.reportUnstagedChanges(from: client)
+            if !quiet { try await Self.reportUnstagedChanges(from: client) }
             return
         }
 
-        let mode: ResetMode = soft ? .soft : (hard ? .hard : .mixed)
         let outcome: ResetOutcome
         do {
             outcome = try await client.reset(to: target, mode: mode)
@@ -68,6 +68,8 @@ struct Reset: AsyncParsableCommand {
                 exitCode: 128)
         }
 
+        if quiet { return }
+
         // Hard reset prints git's HEAD summary. Soft stays silent.
         if case let .wholeTree(_, shortSHA, subject, mode) = outcome, mode == .hard {
             Shell.print("HEAD is now at \(shortSHA) \(subject)")
@@ -77,6 +79,35 @@ struct Reset: AsyncParsableCommand {
         if mode == .mixed {
             try await Self.reportUnstagedChanges(from: client)
         }
+    }
+
+    /// What the arguments ask for. `.captureForPassthrough` stops parsing at the first
+    /// positional, so in `git reset HEAD~1 -q` the option is still in `rest`. One that this
+    /// command does not have is an error: without it the reset would do something else.
+    private func invocation() throws -> (mode: ResetMode, quiet: Bool, commit: String?, paths: [String]) {
+        var quiet = quiet
+        var modes: Set<ResetMode> = []
+        if soft { modes.insert(.soft) }
+        if mixed { modes.insert(.mixed) }
+        if hard { modes.insert(.hard) }
+        let end = rest.firstIndex(of: "--") ?? rest.endIndex
+        var positionals: [String] = []
+        for token in rest[..<end] {
+            switch token {
+            case "-q", "--quiet": quiet = true
+            case "--soft": modes.insert(.soft)
+            case "--mixed": modes.insert(.mixed)
+            case "--hard": modes.insert(.hard)
+            case _ where token.hasPrefix("-") && token != "-":
+                throw ValidationError("Unknown option '\(token)'")
+            default: positionals.append(token)
+            }
+        }
+        if modes.count > 1 {
+            throw ValidationError("--soft / --mixed / --hard are mutually exclusive")
+        }
+        let (commit, paths) = Self.split(positionals + rest[end...])
+        return (modes.first ?? .mixed, quiet, commit, paths)
     }
 
     /// Split into (optional commit-ish, paths). With `--`, anything
@@ -92,22 +123,10 @@ struct Reset: AsyncParsableCommand {
         return (args.first, [])
     }
 
-    /// git's "Unstaged changes after reset:" block. Printed only when
-    /// something is unstaged. A work-tree rename is listed as the old
-    /// path deleted: git does not detect that rename here, so the new
-    /// path is untracked and stays off the list.
+    /// git's "Unstaged changes after reset:" block, printed only when something is unstaged.
     private static func reportUnstagedChanges(from client: GitClient) async throws {
-        let report = try await client.status()
-        var lines: [(path: String, letter: Character)] = []
-        for entry in report.unstagedEntries {
-            if entry.workdirState == .renamed, let oldPath = entry.oldPath {
-                lines.append((oldPath, "D"))
-            } else {
-                lines.append((entry.path, entry.workdirState.letter))
-            }
-        }
+        let lines = try await client.unstagedAfterReset()
         guard !lines.isEmpty else { return }
-        lines.sort { $0.path < $1.path }
         Shell.print("Unstaged changes after reset:")
         for line in lines {
             Shell.print("\(line.letter)\t\(line.path)")
