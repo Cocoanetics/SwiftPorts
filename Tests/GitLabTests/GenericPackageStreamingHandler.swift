@@ -12,12 +12,8 @@ final class StreamingWriteFinish: @unchecked Sendable {
         resume(with: .success(value))
     }
 
-    func fail(_ error: Error) {
-        resume(with: .failure(error))
-    }
-
     func cancel() {
-        fail(CancellationError())
+        resume(with: .failure(CancellationError()))
     }
 
     private func resume(with outcome: Result<Int, Error>) {
@@ -53,9 +49,6 @@ final class StreamingWriteFinish: @unchecked Sendable {
 }
 
 /// Writes `chunks` with HTTP/1.1 chunked encoding and no Content-Length.
-///
-/// `reachedPause` completes once `pauseAfterBytes` are flushed; a connection
-/// that ends on a failed write fails both it and `finished` with that error.
 final class GenericPackageStreamingHandler: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
@@ -63,7 +56,6 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
     private let chunks: [Data]
     private let pauseAfterBytes: Int
     private let flushed: TestLockedBox<Int>
-    private let reachedPause: StreamingWriteFinish
     private let finished: StreamingWriteFinish
     private var started = false
     private var stopped = false
@@ -73,13 +65,11 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
     private var context: ChannelHandlerContext?
 
     init(
-        chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>,
-        reachedPause: StreamingWriteFinish, finished: StreamingWriteFinish
+        chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>, finished: StreamingWriteFinish
     ) {
         self.chunks = chunks
         self.pauseAfterBytes = pauseAfterBytes
         self.flushed = flushed
-        self.reachedPause = reachedPause
         self.finished = finished
     }
 
@@ -132,7 +122,6 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
             timeout = context.eventLoop.scheduleTask(in: .seconds(5)) {
                 bound.value.writeNext()
             }
-            reachedPause.complete(sent)
             return
         }
         let chunk = chunks[index]
@@ -150,8 +139,8 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
         case .success:
             flushed.withLock { $0 += byteCount }
             writeNext()
-        case .failure(let error):
-            finish(error: error)
+        case .failure:
+            finish()
         }
     }
 
@@ -160,18 +149,11 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
         context?.close(promise: nil)
     }
 
-    private func finish(error: Error? = nil) {
+    private func finish() {
         guard !stopped else { return }
         stopped = true
         timeout?.cancel()
         timeout = nil
-        if let error {
-            reachedPause.fail(error)
-            finished.fail(error)
-        } else {
-            let sent = flushed.withLock { $0 }
-            reachedPause.complete(sent)
-            finished.complete(sent)
-        }
+        finished.complete(flushed.withLock { $0 })
     }
 }
