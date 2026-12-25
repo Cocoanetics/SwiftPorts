@@ -153,6 +153,30 @@ struct GitCommandResetOracleTests {
         })
     }
 
+    @Test("without -- git decides whether the first argument is a commit or a path", arguments: [
+        ["file.txt"], ["file.txt", "other.txt"], ["HEAD~1"], ["HEAD~1", "file.txt"],
+        ["HEAD~1", "file.txt", "other.txt"], ["-q", "file.txt"], ["HEAD~1", "file.txt", "--", "other.txt"],
+        ["*.txt"], ["nowhere"], ["both"], ["both", "file.txt"], ["both", "--"], ["--", "both"]
+    ])
+    func commitOrPath(arguments: [String]) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        for name in ["other.txt", "both"] {
+            try write("one\n", to: name, in: repo)
+            try await oracle.gitOK(["add", name], in: repo)
+        }
+        try await oracle.gitOK(["commit", "-q", "-m", "more files"], in: repo)
+        try await oracle.gitOK(["branch", "both"], in: repo)
+        for name in ["file.txt", "other.txt", "both"] {
+            try write("staged\n", to: name, in: repo)
+            try await oracle.gitOK(["add", name], in: repo)
+        }
+        try await oracle.compare(["reset"] + arguments, in: repo, state: {
+            try await oracle.gitOK(["status", "--porcelain=v2", "--branch"], in: repo)
+        })
+    }
+
     private func write(_ text: String, to name: String, in directory: URL) throws {
         try Data(text.utf8).write(to: directory.appendingPathComponent(name))
     }

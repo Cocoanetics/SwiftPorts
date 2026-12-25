@@ -155,7 +155,7 @@ git checkout {-b/-B/--/<ref> --}
 git switch [-c/-C] / restore [--staged] [--source]
 git add [-A] [-f] / commit [-m] [--allow-empty] [--author "Name <email>"]
            [-S[<keyid>] / --gpg-sign[=<keyid>] / --no-gpg-sign]
-git reset {--soft, --mixed, --hard} [<commit>] [-- <paths>]
+git reset {--soft, --mixed, --hard} [<commit>] [[--] <paths>]
 git status {-s, --porcelain, -b}
 git diff [--cached] [--stat / --shortstat / --numstat / --raw /
           --name-only / --name-status] [-U<n>]
