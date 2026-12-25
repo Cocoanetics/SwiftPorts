@@ -45,7 +45,10 @@ final class GenericPackageLoopbackServer: Sendable {
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.configureHTTPServerPipeline()
+                    // Pipelining assistance stops reading while a response is under
+                    // way, and would hide the client's disconnect until the next write.
+                    try channel.pipeline.syncOperations.configureHTTPServerPipeline(
+                        withPipeliningAssistance: false)
                     try channel.pipeline.syncOperations.addHandler(GenericPackageStreamingHandler(
                         chunks: chunks, pauseAfterBytes: pauseAfterBytes, flushed: flushed,
                         reachedPause: reachedPause, finished: finished))
