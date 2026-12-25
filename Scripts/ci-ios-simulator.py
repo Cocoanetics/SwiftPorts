@@ -15,6 +15,7 @@ import threading
 import time
 
 
+DEVICE = "iPhone 16"
 SIMULATOR_BOOT_TIMEOUT = 300
 SIMULATOR_SHUTDOWN_TIMEOUT = 60
 DESTINATION_DISCOVERY_TIMEOUT = 300
@@ -265,12 +266,18 @@ def version(value):
 
 
 def select_runtime(runtimes, sdk):
+    """The runtime of the SDK's version that can run DEVICE.
+
+    One version can be installed twice: the iPhone Duo has a runtime of its own
+    that runs no other device, and it may come first in the list (#361).
+    """
     for runtime in runtimes:
         if (runtime.get("isAvailable")
                 and runtime["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
-                and version(runtime["version"]) == version(sdk)):
+                and version(runtime["version"]) == version(sdk)
+                and any(device["name"] == DEVICE for device in runtime.get("supportedDeviceTypes", []))):
             return runtime["identifier"]
-    raise RuntimeError(f"No available iOS runtime matches selected SDK {sdk}")
+    raise RuntimeError(f"No available iOS runtime matches selected SDK {sdk} and runs an {DEVICE}")
 
 
 def available_runtime(sdk):
@@ -287,11 +294,11 @@ def test():
     sdk = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version", capture=True)
     runtime = available_runtime(sdk)
     if runtime is None:
-        raise RuntimeError(f"No available iOS runtime matches selected SDK {sdk}")
+        raise RuntimeError(f"No available iOS runtime matches selected SDK {sdk} and runs an {DEVICE}")
     # Runner images can contain devices created by a newer Xcode. Create one
     # with the selected Xcode so stale or incompatible image state is irrelevant.
     udid = run(
-        "xcrun", "simctl", "create", "ci-iphone", "iPhone 16", runtime, capture=True,
+        "xcrun", "simctl", "create", "ci-iphone", DEVICE, runtime, capture=True,
     )
     print(f"Testing iOS SDK {sdk}, runtime {runtime}, simulator {udid}", flush=True)
 
