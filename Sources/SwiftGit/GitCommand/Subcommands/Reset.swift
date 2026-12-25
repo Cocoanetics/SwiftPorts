@@ -108,10 +108,9 @@ struct Reset: AsyncParsableCommand {
         }
         guard !lines.isEmpty else { return }
         lines.sort { $0.path < $1.path }
-        let stderr = Shell.current.stderr
-        stderr.write(Data("Unstaged changes after reset:\n".utf8))
+        Shell.print("Unstaged changes after reset:")
         for line in lines {
-            stderr.write(Data("\(line.letter)\t\(line.path)\n".utf8))
+            Shell.print("\(line.letter)\t\(line.path)")
         }
     }
 }
