@@ -1,0 +1,160 @@
+// `git reset` lists unstaged changes the way system git does (issue #359).
+#if os(macOS) || os(Linux)
+import Foundation
+import Testing
+
+@Suite("git reset listing matches system git")
+struct GitCommandResetOracleTests {
+    @Test(
+        "moved files list the old path as deleted",
+        arguments: [
+            (false, false, false), (false, false, true),
+            (false, true, false), (false, true, true),
+            (true, false, false), (true, false, true),
+            (true, true, false), (true, true, true)
+        ])
+    func movedFileListing(edited: Bool, linkedWorktree: Bool, withPaths: Bool) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        try Data("hello\n".utf8).write(to: repo.appendingPathComponent("old.txt"))
+        try await oracle.gitOK(["add", "old.txt"], in: repo)
+        try await oracle.gitOK(["commit", "-q", "-m", "old"], in: repo)
+
+        let directory: URL
+        if linkedWorktree {
+            let worktree = oracle.root.appendingPathComponent("wt")
+            try await oracle.gitOK(
+                ["worktree", "add", "-q", "-b", "other", worktree.path], in: repo)
+            directory = worktree
+        } else {
+            directory = repo
+        }
+
+        try await oracle.gitOK(["mv", "old.txt", "new.txt"], in: directory)
+        if edited {
+            let newFile = directory.appendingPathComponent("new.txt")
+            let existing = try String(contentsOf: newFile, encoding: .utf8)
+            try Data((existing + "edit\n").utf8).write(to: newFile)
+        }
+
+        let arguments = withPaths
+            ? ["reset", "--", "old.txt", "new.txt"]
+            : ["reset"]
+        try await oracle.compare(arguments, in: directory, fixture: oracle.root)
+    }
+
+    @Test("nothing unstaged: no list and no heading", arguments: [["reset"], ["reset", "--", "file.txt"]])
+    func cleanTree(arguments: [String]) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        let expected = try await oracle.compare(arguments, in: repo)
+        #expect(expected.stdout.isEmpty)
+    }
+
+    @Test("an unmerged path is listed as U, next to changed ones")
+    func unmergedPath() async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        try write("other\n", to: "other.txt", in: repo)
+        try write("z\n", to: "z.txt", in: repo)
+        try await oracle.gitOK(["add", "."], in: repo)
+        try await oracle.gitOK(["commit", "-q", "-m", "two"], in: repo)
+        try await oracle.gitOK(["checkout", "-q", "-b", "side"], in: repo)
+        try write("side\n", to: "file.txt", in: repo)
+        try await oracle.gitOK(["commit", "-q", "-am", "side"], in: repo)
+        try await oracle.gitOK(["checkout", "-q", "main"], in: repo)
+        try write("main\n", to: "file.txt", in: repo)
+        try await oracle.gitOK(["commit", "-q", "-am", "main"], in: repo)
+        let merge = try await oracle.system(["merge", "side"], in: repo)
+        #expect(merge.status == 1)
+
+        let onlyUnmerged = try await oracle.compare(["reset", "--", "other.txt"], in: repo)
+        #expect(onlyUnmerged.stdout.contains("U\tfile.txt"))
+        try write("changed\n", to: "z.txt", in: repo)
+        try await oracle.compare(["reset", "--", "other.txt"], in: repo)
+    }
+
+    @Test("a path that is not in the index is not listed, one added with -N is")
+    func pathsOutsideTheIndex() async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        try write("other\n", to: "other.txt", in: repo)
+        try await oracle.gitOK(["add", "."], in: repo)
+        try await oracle.gitOK(["commit", "-q", "-m", "two"], in: repo)
+        try await oracle.gitOK(["rm", "-q", "--cached", "file.txt"], in: repo)
+        let removed = try await oracle.compare(["reset", "--", "other.txt"], in: repo)
+        #expect(removed.stdout.isEmpty)
+
+        try write("new\n", to: "intended.txt", in: repo)
+        try write("gone\n", to: "intended-gone.txt", in: repo)
+        try await oracle.gitOK(["add", "-N", "intended.txt", "intended-gone.txt"], in: repo)
+        try FileManager.default.removeItem(at: repo.appendingPathComponent("intended-gone.txt"))
+        let intended = try await oracle.compare(["reset", "--", "other.txt"], in: repo)
+        #expect(intended.stdout.contains("A\tintended.txt"))
+    }
+
+    enum SubmoduleChange: String, CaseIterable {
+        case untrackedFile, editedFile, newCommit, newCommitIgnored, emptyDirectory, missingDirectory
+    }
+
+    @Test("a submodule is listed only when its HEAD is another commit", arguments: SubmoduleChange.allCases)
+    func submodule(change: SubmoduleChange) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let library = try await oracle.repository("library")
+        let repo = try await oracle.repository()
+        try await oracle.gitOK(
+            ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.path, "sub"], in: repo)
+        try await oracle.gitOK(["commit", "-q", "-m", "submodule"], in: repo)
+
+        let sub = repo.appendingPathComponent("sub")
+        switch change {
+        case .untrackedFile:
+            try write("artifact\n", to: "artifact.o", in: sub)
+        case .editedFile:
+            try write("edited\n", to: "file.txt", in: sub)
+        case .newCommit, .newCommitIgnored:
+            if change == .newCommitIgnored {
+                try await oracle.gitOK(["config", "submodule.sub.ignore", "all"], in: repo)
+            }
+            try write("next\n", to: "file.txt", in: sub)
+            try await oracle.gitOK(
+                ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-am", "next"],
+                in: sub)
+        case .emptyDirectory, .missingDirectory:
+            try FileManager.default.removeItem(at: sub)
+            if change == .emptyDirectory {
+                try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+            }
+        }
+        for arguments in [["reset"], ["reset", "--", "file.txt"]] {
+            try await oracle.compare(arguments, in: repo, fixture: oracle.root)
+        }
+    }
+
+    @Test("options count before and after the commit", arguments: [
+        ["reset", "HEAD~1", "-q"], ["reset", "-q", "HEAD~1"], ["reset", "HEAD~1", "--quiet"],
+        ["reset", "--quiet", "HEAD~1", "--", "file.txt"], ["reset", "HEAD~1", "-q", "--", "file.txt"],
+        ["reset", "HEAD~1", "--hard"], ["reset", "HEAD~1", "--hard", "-q"], ["reset", "HEAD~1", "--soft"],
+        ["reset", "HEAD~1", "--mixed"]
+    ])
+    func optionsAroundTheCommit(arguments: [String]) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        try write("two\n", to: "file.txt", in: repo)
+        try await oracle.gitOK(["commit", "-q", "-am", "two"], in: repo)
+        try await oracle.compare(arguments, in: repo, state: {
+            try await oracle.gitOK(["status", "--porcelain=v2", "--branch"], in: repo)
+        })
+    }
+
+    private func write(_ text: String, to name: String, in directory: URL) throws {
+        try Data(text.utf8).write(to: directory.appendingPathComponent(name))
+    }
+}
+#endif
