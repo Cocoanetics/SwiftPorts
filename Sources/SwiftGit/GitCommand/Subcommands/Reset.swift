@@ -44,8 +44,9 @@ struct Reset: AsyncParsableCommand {
     }
 
     func run() async throws {
-        let (mode, quiet, commitArg, paths) = try invocation()
-        let target = commitArg ?? "HEAD"
+        let asked = try invocation()
+        let (mode, quiet, paths) = (asked.mode, asked.quiet, asked.paths)
+        let target = asked.commit ?? "HEAD"
         let client = CommandContext.gitClient()
 
         if !paths.isEmpty {
@@ -81,10 +82,18 @@ struct Reset: AsyncParsableCommand {
         }
     }
 
-    /// What the arguments ask for. `.captureForPassthrough` stops parsing at the first
+    /// What the arguments ask for, once options after the commit are taken out of them.
+    private struct Invocation {
+        let mode: ResetMode
+        let quiet: Bool
+        let commit: String?
+        let paths: [String]
+    }
+
+    /// Reads the arguments. `.captureForPassthrough` stops parsing at the first
     /// positional, so in `git reset HEAD~1 -q` the option is still in `rest`. One that this
     /// command does not have is an error: without it the reset would do something else.
-    private func invocation() throws -> (mode: ResetMode, quiet: Bool, commit: String?, paths: [String]) {
+    private func invocation() throws -> Invocation {
         var quiet = quiet
         var modes: Set<ResetMode> = []
         if soft { modes.insert(.soft) }
@@ -107,7 +116,7 @@ struct Reset: AsyncParsableCommand {
             throw ValidationError("--soft / --mixed / --hard are mutually exclusive")
         }
         let (commit, paths) = Self.split(positionals + rest[end...])
-        return (modes.first ?? .mixed, quiet, commit, paths)
+        return Invocation(mode: modes.first ?? .mixed, quiet: quiet, commit: commit, paths: paths)
     }
 
     /// Split into (optional commit-ish, paths). With `--`, anything
