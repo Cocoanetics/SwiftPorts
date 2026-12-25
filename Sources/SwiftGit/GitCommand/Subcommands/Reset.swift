@@ -14,7 +14,7 @@ struct Reset: AsyncParsableCommand {
               git reset --hard <commit>        move HEAD + index + workdir
 
             Per-path form (no HEAD movement):
-              git reset [<commit>] [--] <paths>  copy <paths> from <commit>'s tree
+              git reset [<tree-ish>] [--] <paths>  copy <paths> from <tree-ish>
                                                  into the index (unstage)
             """
     )
@@ -30,6 +30,12 @@ struct Reset: AsyncParsableCommand {
     @Flag(name: .customLong("hard"),
           help: "Move HEAD + reset index + reset working tree (destructive).")
     var hard: Bool = false
+
+    @Flag(name: .customLong("merge"), help: "Reset while preserving local changes.")
+    var merge: Bool = false
+
+    @Flag(name: .customLong("keep"), help: "Reset while keeping local changes.")
+    var keep: Bool = false
 
     @Flag(name: [.customShort("q"), .customLong("quiet")],
           help: "Report only errors.")
@@ -51,14 +57,25 @@ struct Reset: AsyncParsableCommand {
         let target = commit ?? "HEAD"
 
         if !paths.isEmpty {
-            // Per-path form. Mode flags don't apply here — real git
-            // ignores them with a warning. We silently ignore to keep
-            // exit codes clean.
-            _ = try await client.reset(paths: paths, from: target)
+            guard mode == .mixed, asked.otherMode == nil else {
+                let name = asked.otherMode ?? (mode == .hard ? "hard" : "soft")
+                throw CLIError.stderr("fatal: Cannot do \(name) reset with paths.", exitCode: 128)
+            }
+            if asked.explicitMixed {
+                let warning = "warning: --mixed with paths is deprecated; use 'git reset -- <paths>' instead.\n"
+                Shell.current.stderr.write(Data(warning.utf8))
+            }
+            guard try await Self.sourceResolves(target, paths: true, client: client) else {
+                throw CLIError.stderr("fatal: Could not parse object '\(target)'.", exitCode: 128)
+            }
+            try await Self.resetPaths(paths, from: target, client: client)
             if !quiet { try await Self.reportUnstagedChanges(from: client) }
             return
         }
 
+        if let mode = asked.otherMode {
+            throw ValidationError("--\(mode) without paths is not supported")
+        }
         let outcome: ResetOutcome
         do {
             outcome = try await client.reset(to: target, mode: mode)
@@ -85,6 +102,8 @@ struct Reset: AsyncParsableCommand {
     private struct Invocation {
         let mode: ResetMode
         let quiet: Bool
+        let explicitMixed: Bool
+        let otherMode: String?
         /// The arguments that are no options, up to `--`: a commit, paths, or both.
         let arguments: [String]
         /// What stands after `--`, nil without one.
@@ -96,6 +115,9 @@ struct Reset: AsyncParsableCommand {
     /// command does not have is an error: without it the reset would do something else.
     private func invocation() throws -> Invocation {
         var quiet = quiet
+        var otherModes: Set<String> = []
+        if merge { otherModes.insert("merge") }
+        if keep { otherModes.insert("keep") }
         var modes: Set<ResetMode> = []
         if soft { modes.insert(.soft) }
         if mixed { modes.insert(.mixed) }
@@ -108,16 +130,19 @@ struct Reset: AsyncParsableCommand {
             case "--soft": modes.insert(.soft)
             case "--mixed": modes.insert(.mixed)
             case "--hard": modes.insert(.hard)
+            case "--merge": otherModes.insert("merge")
+            case "--keep": otherModes.insert("keep")
             case _ where token.hasPrefix("-") && token != "-":
                 throw ValidationError("Unknown option '\(token)'")
             default: positionals.append(token)
             }
         }
-        if modes.count > 1 {
+        if modes.count + otherModes.count > 1 {
             throw ValidationError("--soft / --mixed / --hard are mutually exclusive")
         }
         return Invocation(
-            mode: modes.first ?? .mixed, quiet: quiet, arguments: positionals,
+            mode: modes.first ?? .mixed, quiet: quiet, explicitMixed: modes.contains(.mixed),
+            otherMode: otherModes.first, arguments: positionals,
             paths: end == rest.endIndex ? nil : Array(rest[(end + 1)...]))
     }
 
@@ -147,7 +172,7 @@ struct Reset: AsyncParsableCommand {
     }
 
     private static func isPattern(_ argument: String) -> Bool {
-        argument.hasPrefix(":(") || argument.contains { "*?[".contains($0) }
+        argument.hasPrefix(":") || argument.contains { "*?[".contains($0) }
     }
 
     private static func ambiguous(_ argument: String, _ reason: String) -> CLIError {
