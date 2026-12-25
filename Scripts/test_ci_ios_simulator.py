@@ -73,6 +73,9 @@ class SimulatorTests(unittest.TestCase):
                     runtime("27.2")["identifier"]: [{"name": "iPhone 17", "udid": "wrong",
                                                      "isAvailable": True}],
                 }})
+            if "launchctl" in command and "print" in command:
+                # launchctl's answer for a job that is switched off.
+                raise RuntimeError("Exit 113: " + " ".join(command))
             if "create" in command:
                 return UDID
             if "-showdestinations" in command:
@@ -93,12 +96,13 @@ class SimulatorTests(unittest.TestCase):
         boot = next(i for i, command in enumerate(commands)
                     if command[:4] == ("xcrun", "simctl", "boot", UDID))
         test = next(i for i, command in enumerate(commands) if "test-without-building" in command)
-        shutdown = commands.index(("xcrun", "simctl", "shutdown", UDID))
+        shutdown = len(commands) - 1
         self.assertLess(resolution, discovery)
         self.assertLess(discovery, build)
         self.assertLess(build, boot)
-        self.assertEqual(test, boot + 1)
-        self.assertEqual(shutdown, len(commands) - 1)
+        self.assertLess(boot, test)
+        self.assertEqual(shutdown, test + 1)
+        self.assertEqual(commands[shutdown], ("xcrun", "simctl", "shutdown", UDID))
         self.assertEqual(run.call_args_list[boot].kwargs["timeout"], 300)
         self.assertFalse(any("bootstatus" in command for command in commands))
         self.assertEqual(run.call_args_list[resolution].kwargs["timeout"], 1500)
@@ -185,21 +189,85 @@ class SimulatorTests(unittest.TestCase):
                           ci.measure(sys.executable, "-c", "import time; time.sleep(30)"))
         self.assertIn("missing-tool failed", ci.measure("missing-tool"))
 
-    def test_boot_disables_the_jobs_that_flooded_the_runner(self):
+    def test_boots_twice_to_leave_off_the_jobs_that_flooded_the_runner(self):
         # Job 154750930198: chronod's widget extensions, plus diagnosticd and
-        # apsd, were what `top` showed after boot. Flags follow the device,
-        # which is how `simctl boot` accepts --disabledJob. SpringBoard and
-        # testmanagerd stay enabled so XCTest can launch the test runner.
-        with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
+        # apsd, were what `top` showed after boot. `simctl boot --disabledJob`
+        # started all three anyway. SpringBoard and testmanagerd stay on so
+        # XCTest can launch the test runner.
+        output = io.StringIO()
+        with self.simulate() as run, contextlib.redirect_stdout(output):
             ci.test()
-        boot = next(call.args for call in run.call_args_list
-                    if call.args[:3] == ("xcrun", "simctl", "boot"))
-        self.assertEqual(boot, (
-            "xcrun", "simctl", "boot", UDID,
-            "--disabledJob=com.apple.chronod",
-            "--disabledJob=com.apple.diagnosticd",
-            "--disabledJob=com.apple.apsd",
-        ))
+        commands = [" ".join(call.args) for call in run.call_args_list]
+        build = next(i for i, command in enumerate(commands) if "build-for-testing" in command)
+        test = next(i for i, command in enumerate(commands) if "test-without-building" in command)
+        boot, launchctl = f"xcrun simctl boot {UDID}", f"xcrun simctl spawn {UDID} launchctl "
+        self.assertEqual(commands[build + 1:test], [
+            boot,
+            launchctl + "disable system/com.apple.chronod",
+            launchctl + "disable system/com.apple.diagnosticd",
+            launchctl + "disable system/com.apple.apsd",
+            f"xcrun simctl shutdown {UDID}",
+            boot,
+            launchctl + "print system/com.apple.chronod",
+            launchctl + "print system/com.apple.diagnosticd",
+            launchctl + "print system/com.apple.apsd",
+        ])
+        self.assertIn("Simulator jobs off for the tests: com.apple.chronod, ", output.getvalue())
+        self.assertNotIn("::warning::", output.getvalue())
+
+    def test_a_job_that_stays_on_is_reported_and_the_tests_still_run(self):
+        for answer in ("system/com.apple.diagnosticd = {\n\tstate = running", "Timed out after 60s: xcrun"):
+            output = io.StringIO()
+            with self.subTest(answer=answer), self.simulate() as run, contextlib.redirect_stdout(output):
+                simulated = run.side_effect
+
+                def observe(*command, **kwargs):
+                    if "print" in command and command[-1] == "system/com.apple.diagnosticd":
+                        if answer.startswith("Timed out"):
+                            raise RuntimeError(answer)
+                        return answer
+                    return simulated(*command, **kwargs)
+
+                run.side_effect = observe
+                ci.test()
+            self.assertRegex(output.getvalue(), r"::warning::.*\(#344\): com\.apple\.diagnosticd\n")
+            self.assertTrue(any("test-without-building" in call.args for call in run.call_args_list))
+
+    def test_a_job_that_cannot_be_switched_off_does_not_stop_the_tests(self):
+        output = io.StringIO()
+        with self.simulate(fail=("disable",)) as run, contextlib.redirect_stdout(output):
+            ci.test()
+        self.assertEqual(sum("disable" in call.args for call in run.call_args_list), 3)
+        self.assertIn("Could not switch off com.apple.apsd: Timed out: disable", output.getvalue())
+        self.assertTrue(any("test-without-building" in call.args for call in run.call_args_list))
+
+    def test_a_device_that_does_not_restart_stops_before_the_tests(self):
+        for restart in ("shutdown", "boot"):
+            with self.subTest(restart=restart), self.simulate() as run:
+                simulated = run.side_effect
+
+                def observe(*command, **kwargs):
+                    if restart in command and any("disable" in call.args for call in run.call_args_list):
+                        raise RuntimeError("Timed out: " + restart)
+                    return simulated(*command, **kwargs)
+
+                run.side_effect = observe
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, restart):
+                    ci.test()
+                self.assertFalse(any("test-without-building" in call.args for call in run.call_args_list))
+
+    def test_only_launchctls_status_for_an_unknown_job_means_off(self):
+        # Asked for a job that is off, launchctl on iOS 27.0 says "Bad request."
+        # and that it could not find the service, and simctl passes its status on.
+        with tempfile.TemporaryDirectory() as directory:
+            xcrun = Path(directory, "xcrun")
+            for status, off in ((113, True), (0, False), (1, False)):
+                xcrun.write_text(f"#!/bin/sh\necho 'Bad request.'\nexit {status}\n")
+                xcrun.chmod(0o755)
+                path = directory + os.pathsep + os.environ["PATH"]
+                with self.subTest(status=status), patch.dict(os.environ, {"PATH": path}), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ci.is_off(UDID, "com.apple.apsd"), off)
 
     def test_failures_before_the_test_run_never_boot_the_simulator(self):
         for fail in ("-resolvePackageDependencies", "-showdestinations", "build-for-testing"):
@@ -212,11 +280,19 @@ class SimulatorTests(unittest.TestCase):
         with self.simulate(fail=("test-without-building",)) as run:
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
                 ci.test()
-        self.assertFalse(any("shutdown" in call.args for call in run.call_args_list))
+        self.assertIn("test-without-building", run.call_args.args)
 
     def test_shutdown_failure_does_not_fail_a_passing_run(self):
         output = io.StringIO()
-        with self.simulate(fail=("shutdown",)), contextlib.redirect_stdout(output):
+        with self.simulate() as run, contextlib.redirect_stdout(output):
+            simulated = run.side_effect
+
+            def observe(*command, **kwargs):
+                if "shutdown" in command and any("test-without-building" in call.args for call in run.call_args_list):
+                    raise RuntimeError("Timed out: shutdown")
+                return simulated(*command, **kwargs)
+
+            run.side_effect = observe
             ci.test()
         self.assertIn("Simulator shutdown failed: Timed out: shutdown", output.getvalue())
 
