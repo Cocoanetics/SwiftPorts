@@ -2,6 +2,7 @@
 """Prepare an SDK-matched simulator and bound discovery, boot and test launch."""
 
 import codecs
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -33,6 +35,19 @@ DISABLED_BOOT_JOBS = (
     "com.apple.diagnosticd",
     "com.apple.apsd",
 )
+# The runner has three cores and little memory. Build no more than the test run
+# needs: nothing reads the index store or debug symbols here (#344).
+SMALLER_BUILD = (
+    "-jobs", "2",
+    "COMPILER_INDEX_STORE_ENABLE=NO",
+    "ONLY_ACTIVE_ARCH=YES",
+    "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
+    "DEBUG_INFORMATION_FORMAT=dwarf",
+)
+TELEMETRY_INTERVAL = 30
+# How long one telemetry command may take on a starved runner.
+TELEMETRY_COMMAND_TIMEOUT = 20
+TELEMETRY_FILE = "SwiftPorts-iOS-telemetry.log"  # Uploaded by swift.yml.
 
 
 def wait_for_tests(process, command, timeout, activity_timeout, launch_timeout=None):
@@ -137,6 +152,110 @@ def run(*command, timeout=120, capture=False, test_activity_timeout=None, test_l
     return (output or "").strip()
 
 
+def measure(*command):
+    """Return a telemetry command's output, or why there is none, without waiting long."""
+    try:
+        process = subprocess.Popen(command, start_new_session=True, text=True, errors="replace",
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as error:
+        return f"{command[0]} failed: {error}"
+    try:
+        return process.communicate(timeout=TELEMETRY_COMMAND_TIMEOUT)[0]
+    except subprocess.TimeoutExpired:
+        stop(process)
+        return f"{command[0]} timed out after {TELEMETRY_COMMAND_TIMEOUT}s"
+    finally:
+        process.stdout.close()
+
+
+def parse_processes(listing):
+    """Parse `ps -o pid=,ppid=,%cpu=,rss=,time=,comm=`; executable paths may contain spaces."""
+    processes = []
+    for line in listing.splitlines():
+        fields = line.split(None, 5)
+        try:
+            pid, ppid, cpu, rss = int(fields[0]), int(fields[1]), float(fields[2]), int(fields[3])
+            processes.append({"pid": pid, "ppid": ppid, "cpu": cpu, "mb": rss // 1024,
+                              "time": fields[4], "name": os.path.basename(fields[5])})
+        except (IndexError, ValueError):
+            continue
+    return processes
+
+
+def snapshot():
+    """Measure the runner once: a one-line summary for the job log and the full details."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    load = "/".join(f"{value:.0f}" for value in os.getloadavg())
+    # `ps` and `vm_stat` read counters once. `top` timed out on the starved runner.
+    memory = measure("sysctl", "vm.swapusage", "kern.memorystatus_vm_pressure_level")
+    pages = measure("vm_stat")
+    listing = measure("ps", "-Axo", "pid=,ppid=,%cpu=,rss=,time=,comm=")
+    processes = parse_processes(listing)
+    by_cpu = sorted(processes, key=lambda process: process["cpu"], reverse=True)[:10]
+    by_memory = sorted(processes, key=lambda process: process["mb"], reverse=True)[:10]
+    # Shows whether the jobs disabled for the boot really stay off.
+    names = {job.rpartition(".")[2] for job in DISABLED_BOOT_JOBS}
+    disabled = [process for process in processes if process["name"] in names]
+
+    def table(title, rows):
+        return [title] + ["{pid:>6} {ppid:>6} {cpu:>6.1f}% {mb:>6} MB {time:>10} {name}".format(**row)
+                          for row in rows]
+
+    details = "\n".join([f"=== {now} load {load}, {len(processes)} processes",
+                         memory.strip(), pages.strip(),
+                         *([] if processes else [listing.strip()]),
+                         *table("Most CPU (pid, ppid, CPU, memory, CPU time, name):", by_cpu),
+                         *table("Most memory:", by_memory),
+                         *table("Jobs disabled for the simulator boot:", disabled)])
+
+    def megabytes(label):
+        size = re.search(r"page size of (\d+) bytes", pages)
+        count = re.search(re.escape(label) + r":\s+(\d+)", pages)
+        return int(count[1]) * int(size[1]) // 2**20 if size and count else "?"
+
+    swapouts = re.search(r"Swapouts:\s+(\d+)", pages)
+    summary = (f"[telemetry] {now} load {load}, free {megabytes('Pages free')} MB, "
+               f"compressor {megabytes('Pages occupied by compressor')} MB, "
+               f"swapouts {swapouts[1] if swapouts else '?'}; "
+               "CPU: " + ", ".join(f"{row['name']} {row['cpu']:.0f}%" for row in by_cpu[:3])
+               + "; memory: " + ", ".join(f"{row['name']} {row['mb']} MB" for row in by_memory[:3]))
+    return summary, details
+
+
+class Telemetry:
+    """Record the runner's state every 30 s, from package resolution to the test run (#344).
+
+    The file has the details. The job log gets one line per sample, because a
+    runner that dies mid-build never uploads the file.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.finished = threading.Event()
+        # A daemon thread, so a stuck sample cannot keep the job alive.
+        self.thread = threading.Thread(target=self.record, daemon=True)
+
+    def record(self):
+        while True:
+            try:
+                summary, details = snapshot()
+                print(summary, flush=True)
+                with open(self.path, "a", encoding="utf-8") as file:
+                    file.write(details + "\n\n")
+            except Exception as error:  # Telemetry must never decide the job's result.
+                print(f"Telemetry failed: {error}", flush=True)
+            if self.finished.wait(TELEMETRY_INTERVAL):
+                return
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.finished.set()
+        self.thread.join(timeout=TERMINATION_TIMEOUT)
+
+
 def version(value):
     # CoreSimulator may spell the SDK's 27.1 as 27.1.0.
     parts = [int(part) for part in value.split(".")]
@@ -193,7 +312,7 @@ def test():
                and "error:" not in line for line in destinations.splitlines()):
         raise RuntimeError(f"SDK {sdk} simulator {udid} is absent from eligible scheme destinations")
     destination = ("-destination", f"platform=iOS Simulator,id={udid}", "-destination-timeout", "60")
-    run(*common, *destination, "build-for-testing", timeout=1500)
+    run(*common, *destination, *SMALLER_BUILD, "build-for-testing", timeout=1500)
     # A fresh device's first boot loads the runner for minutes: on image
     # 20261216.0451.1 the load average neared 500, and resolving or building
     # alongside it never finished (#344). Boot only for the test run, and
@@ -219,6 +338,11 @@ def test():
 
 
 def main():
+    with Telemetry(Path(os.environ.get("RUNNER_TEMP", "/tmp")) / TELEMETRY_FILE):
+        return test_and_diagnose()
+
+
+def test_and_diagnose():
     image = f"{os.environ.get('ImageOS', 'unknown')} {os.environ.get('ImageVersion', 'unknown')}"
     print(f"Runner image: {image}", flush=True)
     try:
