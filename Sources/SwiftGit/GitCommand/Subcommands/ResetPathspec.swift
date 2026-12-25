@@ -26,8 +26,8 @@ final class ResetPathspec {
         }
         excluded = magic.contains("exclude") || magic.contains("!") || magic.contains("^")
         var options: UInt32 = 0
-        if magic.contains("literal") { options |= GIT_PATHSPEC_NO_GLOB.rawValue }
-        if magic.contains("icase") { options |= GIT_PATHSPEC_IGNORE_CASE.rawValue }
+        if magic.contains("literal") { options |= UInt32(GIT_PATHSPEC_NO_GLOB.rawValue) }
+        if magic.contains("icase") { options |= UInt32(GIT_PATHSPEC_IGNORE_CASE.rawValue) }
         flags = options
         let base = magic.contains("top") || magic.contains("/") ? "" : prefix
         // Normalize dot components without interpreting wildcard characters.
