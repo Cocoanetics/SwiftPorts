@@ -598,8 +598,11 @@ let package = Package(
         // per handle (gitdir, onbranch, hasconfig) and reports git's
         // relative-condition diagnostic (#287); 2.20.1 reads the config of
         // the path-less repository `git clone` resolves its URL in.
+        // 2.24.0 reports a file that was moved and edited as `.renamed`
+        // with its old path (#156), which `git reset` needs to list the
+        // old path as deleted.
         .package(url: "https://github.com/Cocoanetics/GitKit",
-                 from: "2.20.1",
+                 from: "2.24.0",
                  traits: [.defaults, "Archive"]),
 
         // ShellKit owns the virtualised shell-environment surface

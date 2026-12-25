@@ -52,17 +52,7 @@ struct Reset: AsyncParsableCommand {
             // ignores them with a warning. We silently ignore to keep
             // exit codes clean.
             _ = try await client.reset(paths: paths, from: target)
-            // Real git follows up with "Unstaged changes after reset:"
-            // and the *full* unstaged status block (one `XY <path>` per
-            // entry). Now that we have status, we can emit the right
-            // thing instead of a hand-rolled stub.
-            let report = try await client.status()
-            let stderr = Shell.current.stderr
-            stderr.write(Data("Unstaged changes after reset:\n".utf8))
-            for entry in report.unstagedEntries {
-                let letter = entry.workdirState.letter
-                stderr.write(Data("\(letter)\t\(entry.path)\n".utf8))
-            }
+            try await Self.reportUnstagedChanges(from: client)
             return
         }
 
@@ -78,9 +68,14 @@ struct Reset: AsyncParsableCommand {
                 exitCode: 128)
         }
 
-        // Output: silent for soft + mixed, summary line for hard.
+        // Hard reset prints git's HEAD summary. Soft stays silent.
         if case let .wholeTree(_, shortSHA, subject, mode) = outcome, mode == .hard {
             Shell.print("HEAD is now at \(shortSHA) \(subject)")
+        }
+
+        // Mixed reset (the default) lists what is still unstaged, as git does.
+        if mode == .mixed {
+            try await Self.reportUnstagedChanges(from: client)
         }
     }
 
@@ -95,5 +90,28 @@ struct Reset: AsyncParsableCommand {
             return (pre.first, post)
         }
         return (args.first, [])
+    }
+
+    /// git's "Unstaged changes after reset:" block. Printed only when
+    /// something is unstaged. A work-tree rename is listed as the old
+    /// path deleted: git does not detect that rename here, so the new
+    /// path is untracked and stays off the list.
+    private static func reportUnstagedChanges(from client: GitClient) async throws {
+        let report = try await client.status()
+        var lines: [(path: String, letter: Character)] = []
+        for entry in report.unstagedEntries {
+            if entry.workdirState == .renamed, let oldPath = entry.oldPath {
+                lines.append((oldPath, "D"))
+            } else {
+                lines.append((entry.path, entry.workdirState.letter))
+            }
+        }
+        guard !lines.isEmpty else { return }
+        lines.sort { $0.path < $1.path }
+        let stderr = Shell.current.stderr
+        stderr.write(Data("Unstaged changes after reset:\n".utf8))
+        for line in lines {
+            stderr.write(Data("\(line.letter)\t\(line.path)\n".utf8))
+        }
     }
 }
