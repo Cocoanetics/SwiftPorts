@@ -67,6 +67,7 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
     private let finished: StreamingWriteFinish
     private var started = false
     private var stopped = false
+    private var writePending = false
     private var index = 0
     private var context: ChannelHandlerContext?
 
@@ -117,8 +118,13 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
         guard context.channel.isActive else { finish(); return }
         let bound = NIOLoopBound(self, eventLoop: context.eventLoop)
         if index >= chunks.count {
-            context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
-                bound.value.finishAndClose()
+            writePending = true
+            context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { result in
+                bound.value.writePending = false
+                switch result {
+                case .success: bound.value.finishAndClose()
+                case .failure(let error): bound.value.finish(error: error)
+                }
             }
             return
         }
@@ -132,12 +138,14 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
         var buffer = context.channel.allocator.buffer(capacity: chunk.count)
         buffer.writeBytes(chunk)
         let byteCount = chunk.count
+        writePending = true
         context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(buffer)))).whenComplete { result in
             bound.value.didFlush(result, byteCount: byteCount)
         }
     }
 
     private func didFlush(_ result: Result<Void, Error>, byteCount: Int) {
+        writePending = false
         switch result {
         case .success:
             flushed.withLock { $0 += byteCount }
@@ -154,6 +162,9 @@ final class GenericPackageStreamingHandler: ChannelInboundHandler {
 
     private func finish(error: Error? = nil) {
         guard !stopped else { return }
+        // NIO can fire channelInactive before failing the outstanding write.
+        // Let that promise report the cause before completing a clean disconnect.
+        guard error != nil || !writePending else { return }
         stopped = true
         if let error {
             reachedPause.fail(error)

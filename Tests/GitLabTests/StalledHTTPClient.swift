@@ -13,7 +13,9 @@ final class StalledHTTPClient: Sendable {
         self.group = group
     }
 
-    static func connect(to url: URL, receiveBufferBytes: CInt = 64 * 1_024) async throws -> StalledHTTPClient {
+    static func connect(
+        to url: URL, receiveBufferBytes: ChannelOptions.Types.SocketOption.Value = 64 * 1_024
+    ) async throws -> StalledHTTPClient {
         guard let host = url.host, let port = url.port else { throw URLError(.badURL) }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         do {

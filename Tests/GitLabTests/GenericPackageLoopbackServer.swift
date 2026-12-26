@@ -35,9 +35,10 @@ final class GenericPackageLoopbackServer: Sendable {
     static func startStreaming(
         chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>,
         reachedPause: StreamingWriteFinish = StreamingWriteFinish(), finished: StreamingWriteFinish,
-        initialSendBufferBytes: CInt? = nil
+        initialSendBufferBytes: ChannelOptions.Types.SocketOption.Value? = nil
     ) async throws -> GenericPackageLoopbackServer {
-        // Reserve the entire prefix, including HTTP framing, before writing it.
+        // The limit plus one chunk must fit, including HTTP framing, so the
+        // client can exceed its limit before the fixture pauses until disconnect.
         // NIO 2.106.1 throws WSAEWOULDBLOCK from send/WSASend and closes the
         // channel on Windows. Awaiting a flush alone does not provide back-pressure.
         var payload = 0
@@ -47,7 +48,7 @@ final class GenericPackageLoopbackServer: Sendable {
             payload += chunk.count
             if payload >= pauseAfterBytes { break }
         }
-        let sendCapacity = CInt(capacity)
+        let sendCapacity = ChannelOptions.Types.SocketOption.Value(capacity)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)

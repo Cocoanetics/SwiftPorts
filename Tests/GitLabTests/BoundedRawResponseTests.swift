@@ -10,8 +10,10 @@ import Testing
 @Suite(.serialized)
 struct BoundedRawResponseTests {
     private static let chunk = Data(repeating: 0x61, count: 64 * 1_024)
-    private static let streamedChunk = Data(repeating: 0x61, count: 64 * 1_024)
-    private static let streamedLimit = 256 * 1_024
+    // The limit plus one chunk and HTTP framing must fit the send buffer:
+    // NIO 2.106.1 closes Windows sockets when a write would block.
+    private static let streamedChunk = Data(repeating: 0x61, count: 8 * 1_024)
+    private static let streamedLimit = 16 * 1_024
 
     private func client(
         defaultHeaders: [String: String] = [:], holdingAfterFirstChunk: Bool = false,
@@ -99,6 +101,18 @@ struct BoundedRawResponseTests {
         await server.stop()
     }
 
+    #if os(Windows)
+    // Temporary final-fixture evidence for #371; remove after the Windows job passes.
+    @Test(.timeLimit(.minutes(5)))
+    func finalStreamingFixturePassesFiftyConsecutiveInvocations() async throws {
+        for _ in 0..<50 {
+            try await streamedBodyPastTheLimitIsCancelled()
+            try await streamingServerOutlastsAClientThatHasNotReadYet()
+        }
+        print("FINAL FIXTURE: 50 consecutive cancellation and constrained-buffer invocations passed")
+    }
+    #endif
+
     /// Force the losing order from #365: reserve a tiny initial send buffer,
     /// never read, and require the complete prefix before closing the client.
     /// Without the capacity reservation Windows closes on WSAEWOULDBLOCK.
@@ -107,9 +121,10 @@ struct BoundedRawResponseTests {
         let chunk = Self.streamedChunk
         let pause = Self.streamedLimit + chunk.count
         let reachedPause = StreamingWriteFinish()
+        let finished = StreamingWriteFinish()
         let server = try await GenericPackageLoopbackServer.startStreaming(
             chunks: Array(repeating: chunk, count: 64), pauseAfterBytes: pause, flushed: TestLockedBox(0),
-            reachedPause: reachedPause, finished: StreamingWriteFinish(), initialSendBufferBytes: 1_024)
+            reachedPause: reachedPause, finished: finished, initialSendBufferBytes: 1_024)
         do {
             let client = try await StalledHTTPClient.connect(to: server.url, receiveBufferBytes: 1_024)
             do {
@@ -119,6 +134,7 @@ struct BoundedRawResponseTests {
                 throw error
             }
             await client.stop()
+            #expect(try await finished.value() == pause)
         } catch {
             await server.stop()
             throw error
