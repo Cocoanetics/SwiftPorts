@@ -10,8 +10,8 @@ import Testing
 @Suite(.serialized)
 struct BoundedRawResponseTests {
     private static let chunk = Data(repeating: 0x61, count: 64 * 1_024)
-    /// Limit plus one chunk fits every platform's socket send buffer, so the
-    /// loopback server gets it out however slowly the client reads (#365).
+    // The limit plus one chunk and HTTP framing must fit the send buffer:
+    // NIO 2.106.1 closes Windows sockets when a write would block.
     private static let streamedChunk = Data(repeating: 0x61, count: 8 * 1_024)
     private static let streamedLimit = 16 * 1_024
 
@@ -101,18 +101,20 @@ struct BoundedRawResponseTests {
         await server.stop()
     }
 
-    /// The order that broke `streamedBodyPastTheLimitIsCancelled` on Windows:
-    /// the server writes limit + one chunk before the client reads any of it.
+    /// Force the losing order from #365: reserve a tiny initial send buffer,
+    /// never read, and require the complete prefix before closing the client.
+    /// Without the capacity reservation Windows closes on WSAEWOULDBLOCK.
     @Test(.timeLimit(.minutes(1)))
     func streamingServerOutlastsAClientThatHasNotReadYet() async throws {
         let chunk = Self.streamedChunk
         let pause = Self.streamedLimit + chunk.count
         let reachedPause = StreamingWriteFinish()
+        let finished = StreamingWriteFinish()
         let server = try await GenericPackageLoopbackServer.startStreaming(
             chunks: Array(repeating: chunk, count: 64), pauseAfterBytes: pause, flushed: TestLockedBox(0),
-            reachedPause: reachedPause, finished: StreamingWriteFinish())
+            reachedPause: reachedPause, finished: finished, initialSendBufferBytes: 1_024)
         do {
-            let client = try await StalledHTTPClient.connect(to: server.url)
+            let client = try await StalledHTTPClient.connect(to: server.url, receiveBufferBytes: 1_024)
             do {
                 #expect(try await reachedPause.value() == pause)
             } catch {
@@ -120,6 +122,7 @@ struct BoundedRawResponseTests {
                 throw error
             }
             await client.stop()
+            #expect(try await finished.value() == pause)
         } catch {
             await server.stop()
             throw error
