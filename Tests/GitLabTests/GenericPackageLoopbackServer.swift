@@ -33,22 +33,24 @@ final class GenericPackageLoopbackServer: Sendable {
     /// received bytes. After `pauseAfterBytes` the writer waits for disconnect
     /// before sending the rest, so a cancelled transfer cannot look like a full send.
     ///
-    /// Keep `pauseAfterBytes` well under 64 KB, the default Windows send buffer:
-    /// up to swift-nio 2.106.1 a full buffer (`WSAEWOULDBLOCK`) counts as a failed
-    /// write there, so NIO closes the connection on a client that reads slowly (#365).
     static func startStreaming(
         chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>,
-        reachedPause: StreamingWriteFinish = StreamingWriteFinish(), finished: StreamingWriteFinish
+        reachedPause: StreamingWriteFinish = StreamingWriteFinish(), finished: StreamingWriteFinish,
+        trace: StreamingTransferTrace? = nil, pipeliningAssistance: Bool = true
     ) async throws -> GenericPackageLoopbackServer {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.configureHTTPServerPipeline()
+                    if let trace {
+                        try channel.pipeline.syncOperations.addHandler(StreamingSocketTraceHandler(trace: trace))
+                    }
+                    try channel.pipeline.syncOperations.configureHTTPServerPipeline(
+                        withPipeliningAssistance: pipeliningAssistance)
                     try channel.pipeline.syncOperations.addHandler(GenericPackageStreamingHandler(
                         chunks: chunks, pauseAfterBytes: pauseAfterBytes, flushed: flushed,
-                        reachedPause: reachedPause, finished: finished))
+                        reachedPause: reachedPause, finished: finished, trace: trace))
                 }
             }
         return try await finish(bootstrap, group: group)

@@ -10,8 +10,8 @@ import Testing
 @Suite(.serialized)
 struct BoundedRawResponseTests {
     private static let chunk = Data(repeating: 0x61, count: 64 * 1_024)
-    /// Limit plus one chunk fits every platform's socket send buffer, so the
-    /// loopback server gets it out however slowly the client reads (#365).
+    /// Smaller payload used by the smoke test; the original Windows failure
+    /// is investigated separately with its original sizes (#365).
     private static let streamedChunk = Data(repeating: 0x61, count: 8 * 1_024)
     private static let streamedLimit = 16 * 1_024
 
@@ -101,7 +101,7 @@ struct BoundedRawResponseTests {
         await server.stop()
     }
 
-    /// The order that broke `streamedBodyPastTheLimitIsCancelled` on Windows:
+    /// Exercises a write-before-read order (not a reproduction of #365):
     /// the server writes limit + one chunk before the client reads any of it.
     @Test(.timeLimit(.minutes(1)))
     func streamingServerOutlastsAClientThatHasNotReadYet() async throws {
