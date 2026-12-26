@@ -66,6 +66,51 @@ struct WindowsStreamingTraceTests {
         #endif
     }
 
+    #if os(Windows)
+    /// Negative control: restore the old fixture with buffers too small to hold
+    /// the prefix and prevent the client from reading until the server closes.
+    @Test(.timeLimit(.minutes(1)))
+    func oldFixtureClosesBeforeTheLimitUnderForcedPressure() async throws {
+        let trace = StreamingTransferTrace()
+        let reached = StreamingWriteFinish()
+        let flushed = TestLockedBox(0)
+        let server = try await GenericPackageLoopbackServer.startStreaming(
+            chunks: Array(repeating: Data(repeating: 0x61, count: 64 * 1_024), count: 64),
+            pauseAfterBytes: 320 * 1_024, flushed: flushed, reachedPause: reached,
+            finished: StreamingWriteFinish(), trace: trace,
+            initialSendBufferBytes: 1_024, reserveSendBuffer: false)
+        do {
+            let client = try await StalledHTTPClient.connect(to: server.url, receiveBufferBytes: 1_024)
+            do {
+                let sent = try await reached.value()
+                #expect(sent < 256 * 1_024)
+            } catch {
+                await client.stop()
+                throw error
+            }
+            await client.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+        await server.stop()
+        print("FORCED OLD FIXTURE\n\(trace.report)")
+        #expect(trace.report.contains("server flush 65536: failure"))
+    }
+
+    @Test(.timeLimit(.minutes(10)))
+    func finalStreamingRepetitions() async throws {
+        for _ in 0..<50 {
+            try await BoundedRawResponseTests().streamedBodyPastTheLimitIsCancelled()
+        }
+        print("FINAL FIX: completed 50 consecutive streaming-test invocations")
+        for _ in 0..<1_000 {
+            try await BoundedRawResponseTests().streamedBodyPastTheLimitIsCancelled()
+        }
+        print("FINAL FIX: completed another 1,000 consecutive streaming-test invocations")
+    }
+    #endif
+
     private func apiReceivesPastLimit(url: URL, limit: Int, trace: StreamingTransferTrace) async -> Bool {
         let api = APIClient(
             configuration: Configuration(host: "gitlab.example.com", token: "gl-secret"),

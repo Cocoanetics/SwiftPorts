@@ -13,12 +13,13 @@ final class StalledHTTPClient: Sendable {
         self.group = group
     }
 
-    static func connect(to url: URL) async throws -> StalledHTTPClient {
+    static func connect(to url: URL, receiveBufferBytes: CInt = 64 * 1_024) async throws -> StalledHTTPClient {
         guard let host = url.host, let port = url.port else { throw URLError(.badURL) }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         do {
             let channel = try await ClientBootstrap(group: group)
                 .channelOption(ChannelOptions.autoRead, value: false)
+                .channelOption(ChannelOptions.socketOption(.so_rcvbuf), value: receiveBufferBytes)
                 .connect(host: host, port: port).get()
             let request = "GET / HTTP/1.1\r\nHost: \(host)\r\n\r\n"
             try await channel.writeAndFlush(channel.allocator.buffer(string: request)).get()

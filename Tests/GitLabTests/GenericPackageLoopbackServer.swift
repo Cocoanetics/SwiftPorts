@@ -36,13 +36,38 @@ final class GenericPackageLoopbackServer: Sendable {
     static func startStreaming(
         chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>,
         reachedPause: StreamingWriteFinish = StreamingWriteFinish(), finished: StreamingWriteFinish,
-        trace: StreamingTransferTrace? = nil, pipeliningAssistance: Bool = true
+        trace: StreamingTransferTrace? = nil, pipeliningAssistance: Bool = false,
+        initialSendBufferBytes: CInt? = nil, reserveSendBuffer: Bool = true
     ) async throws -> GenericPackageLoopbackServer {
+        // Reserve the entire prefix, including HTTP framing, before writing it.
+        // NIO 2.106.1 throws WSAEWOULDBLOCK from send/WSASend and closes the
+        // channel on Windows. Awaiting a flush alone does not provide back-pressure.
+        var payload = 0
+        var capacity = 1_024
+        for chunk in chunks {
+            capacity += chunk.count + 32
+            payload += chunk.count
+            if payload >= pauseAfterBytes { break }
+        }
+        let sendCapacity = CInt(capacity)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
+                let initial = initialSendBufferBytes.map {
+                    channel.setOption(ChannelOptions.socketOption(.so_sndbuf), value: $0)
+                } ?? channel.eventLoop.makeSucceededVoidFuture()
+                let reserved = initial.flatMap {
+                    guard reserveSendBuffer else { return channel.eventLoop.makeSucceededVoidFuture() }
+                    return channel.setOption(ChannelOptions.socketOption(.so_sndbuf), value: sendCapacity)
+                    .flatMap { channel.getOption(ChannelOptions.socketOption(.so_sndbuf)) }
+                    .flatMapThrowing { actualCapacity in
+                        guard actualCapacity >= sendCapacity else {
+                            throw StreamingSendBufferError(requested: sendCapacity, actual: actualCapacity)
+                        }
+                    }
+                }
+                return reserved.flatMapThrowing {
                     if let trace {
                         try channel.pipeline.syncOperations.addHandler(StreamingSocketTraceHandler(trace: trace))
                     }

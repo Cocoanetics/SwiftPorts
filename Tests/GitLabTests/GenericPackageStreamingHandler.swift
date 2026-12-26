@@ -71,7 +71,6 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
     private var stopped = false
     private var paused = false
     private var index = 0
-    private var timeout: Scheduled<Void>?
     private var context: ChannelHandlerContext?
 
     init(
@@ -92,7 +91,6 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
 
     func handlerRemoved(context: ChannelHandlerContext) {
         trace?.record("server handlerRemoved")
-        timeout?.cancel()
         self.context = nil
         finish()
     }
@@ -115,7 +113,6 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
 
     func channelInactive(context: ChannelHandlerContext) {
         trace?.record("server channelInactive")
-        timeout?.cancel()
         finish()
     }
 
@@ -145,10 +142,6 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
         if !paused, sent >= pauseAfterBytes {
             trace?.record("server reached pause: \(sent)")
             paused = true
-            timeout = context.eventLoop.scheduleTask(in: .seconds(5)) {
-                bound.value.trace?.record("server pause expired")
-                bound.value.writeNext()
-            }
             reachedPause.complete(sent)
             return
         }
@@ -184,8 +177,6 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
         trace?.record("server finish: stopped=\(stopped), error=\(String(describing: error))")
         guard !stopped else { return }
         stopped = true
-        timeout?.cancel()
-        timeout = nil
         if let error {
             reachedPause.fail(error)
             finished.fail(error)

@@ -10,10 +10,8 @@ import Testing
 @Suite(.serialized)
 struct BoundedRawResponseTests {
     private static let chunk = Data(repeating: 0x61, count: 64 * 1_024)
-    /// Smaller payload used by the smoke test; the original Windows failure
-    /// is investigated separately with its original sizes (#365).
-    private static let streamedChunk = Data(repeating: 0x61, count: 8 * 1_024)
-    private static let streamedLimit = 16 * 1_024
+    private static let streamedChunk = Data(repeating: 0x61, count: 64 * 1_024)
+    private static let streamedLimit = 256 * 1_024
 
     private func client(
         defaultHeaders: [String: String] = [:], holdingAfterFirstChunk: Bool = false,
@@ -101,8 +99,9 @@ struct BoundedRawResponseTests {
         await server.stop()
     }
 
-    /// Exercises a write-before-read order (not a reproduction of #365):
-    /// the server writes limit + one chunk before the client reads any of it.
+    /// Force the losing order from #365: reserve a tiny initial send buffer,
+    /// never read, and require the complete prefix before closing the client.
+    /// Without the capacity reservation Windows closes on WSAEWOULDBLOCK.
     @Test(.timeLimit(.minutes(1)))
     func streamingServerOutlastsAClientThatHasNotReadYet() async throws {
         let chunk = Self.streamedChunk
@@ -110,9 +109,9 @@ struct BoundedRawResponseTests {
         let reachedPause = StreamingWriteFinish()
         let server = try await GenericPackageLoopbackServer.startStreaming(
             chunks: Array(repeating: chunk, count: 64), pauseAfterBytes: pause, flushed: TestLockedBox(0),
-            reachedPause: reachedPause, finished: StreamingWriteFinish())
+            reachedPause: reachedPause, finished: StreamingWriteFinish(), initialSendBufferBytes: 1_024)
         do {
-            let client = try await StalledHTTPClient.connect(to: server.url)
+            let client = try await StalledHTTPClient.connect(to: server.url, receiveBufferBytes: 1_024)
             do {
                 #expect(try await reachedPause.value() == pause)
             } catch {
