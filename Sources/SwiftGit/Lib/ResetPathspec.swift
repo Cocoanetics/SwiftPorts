@@ -109,11 +109,16 @@ package final class ResetPathspec {
     ) throws -> String {
         if isAbsolutePath(path) {
             let base = URL(fileURLWithPath: toplevel).resolvingSymlinksInPath().path
-            let resolved = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
-            if resolved == base { return "" }
-            let basePrefix = base.hasSuffix("/") ? base : base + "/"
-            if resolved.hasPrefix(basePrefix) {
-                return String(resolved.dropFirst(basePrefix.count))
+            let components = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+            var ancestor = URL(fileURLWithPath: components[0], isDirectory: true)
+            // Resolve aliases only up to the repository root (e.g. /var -> /private/var).
+            // The remaining components name index entries: following a tracked symlink
+            // there could select another file, or the entire repository for a link to `.`.
+            for (index, component) in components.enumerated() {
+                if index > 0 { ancestor.appendPathComponent(component) }
+                if ancestor.resolvingSymlinksInPath().path == base {
+                    return components.dropFirst(index + 1).joined(separator: "/")
+                }
             }
             throw ResetPathError.outsideRepository(argument: argument, path: path, toplevel: toplevel)
         }

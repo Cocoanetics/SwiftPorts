@@ -322,6 +322,38 @@ struct GitCommandResetOracleTests {
         })
     }
 
+    @Test("absolute symlink pathspec preserves unrelated staged content",
+          arguments: [".", "file.txt"], [false, true])
+    func absoluteSymlinkPathspec(destination: String, separator: Bool) async throws {
+        let oracle = try GitInvocationOracle()
+        defer { oracle.cleanup() }
+        let repo = try await oracle.repository()
+        let link = repo.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "missing")
+        try await oracle.gitOK(["add", "link"], in: repo)
+        try await oracle.gitOK(["commit", "-qm", "tracked link"], in: repo)
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: destination)
+        try write("staged snapshot\n", to: "file.txt", in: repo)
+        try await oracle.gitOK(["add", "link", "file.txt"], in: repo)
+        try write("unstaged content\n", to: "file.txt", in: repo)
+
+        // Also exercise a filesystem alias before the repository root: it must
+        // resolve that prefix while preserving the tracked `link` suffix.
+        let alias = oracle.root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(atPath: alias.path, withDestinationPath: repo.path)
+        for path in [link.path, alias.appendingPathComponent("link").path] {
+            let arguments = ["reset"] + (separator ? ["--"] : []) + [path]
+            let expected = try await oracle.compare(arguments, in: repo, state: {
+                let index = try await oracle.gitOK(["ls-files", "-s"], in: repo)
+                let snapshot = try await oracle.gitOK(["show", ":file.txt"], in: repo)
+                #expect(snapshot == "staged snapshot\n")
+                return index + snapshot
+            })
+            #expect(expected.status == 0)
+        }
+    }
+
     private func write(_ text: String, to name: String, in directory: URL) throws {
         try Data(text.utf8).write(to: directory.appendingPathComponent(name))
     }
