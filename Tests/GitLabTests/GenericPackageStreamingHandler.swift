@@ -56,12 +56,10 @@ final class StreamingWriteFinish: @unchecked Sendable {
 ///
 /// `reachedPause` completes once `pauseAfterBytes` are flushed; a connection
 /// that ends on a failed write fails both it and `finished` with that error.
-final class GenericPackageStreamingHandler: ChannelDuplexHandler {
+final class GenericPackageStreamingHandler: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
-    typealias OutboundIn = HTTPServerResponsePart
     typealias OutboundOut = HTTPServerResponsePart
 
-    private let trace: StreamingTransferTrace?
     private let chunks: [Data]
     private let pauseAfterBytes: Int
     private let flushed: TestLockedBox<Int>
@@ -69,15 +67,13 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
     private let finished: StreamingWriteFinish
     private var started = false
     private var stopped = false
-    private var paused = false
     private var index = 0
     private var context: ChannelHandlerContext?
 
     init(
         chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>,
-        reachedPause: StreamingWriteFinish, finished: StreamingWriteFinish, trace: StreamingTransferTrace? = nil
+        reachedPause: StreamingWriteFinish, finished: StreamingWriteFinish
     ) {
-        self.trace = trace
         self.chunks = chunks
         self.pauseAfterBytes = pauseAfterBytes
         self.flushed = flushed
@@ -90,7 +86,6 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
     }
 
     func handlerRemoved(context: ChannelHandlerContext) {
-        trace?.record("server handlerRemoved")
         self.context = nil
         finish()
     }
@@ -112,25 +107,14 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        trace?.record("server channelInactive")
         finish()
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
-        trace?.record("server errorCaught: \(error)")
-        context.fireErrorCaught(error)
-    }
-
-    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
-        trace?.record("server outbound close: \(mode)")
-        context.close(mode: mode, promise: promise)
-    }
-
     private func writeNext() {
-        guard let context else { trace?.record("server missing context"); finish(); return }
+        guard let context else { finish(); return }
         context.eventLoop.preconditionInEventLoop()
         guard !stopped else { return }
-        guard context.channel.isActive else { trace?.record("server inactive guard"); finish(); return }
+        guard context.channel.isActive else { finish(); return }
         let bound = NIOLoopBound(self, eventLoop: context.eventLoop)
         if index >= chunks.count {
             context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
@@ -139,13 +123,10 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
             return
         }
         let sent = flushed.withLock { $0 }
-        if !paused, sent >= pauseAfterBytes {
-            trace?.record("server reached pause: \(sent)")
-            paused = true
+        if sent >= pauseAfterBytes {
             reachedPause.complete(sent)
             return
         }
-        trace?.record("server write chunk: \(index)")
         let chunk = chunks[index]
         index += 1
         var buffer = context.channel.allocator.buffer(capacity: chunk.count)
@@ -157,7 +138,6 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
     }
 
     private func didFlush(_ result: Result<Void, Error>, byteCount: Int) {
-        trace?.record("server flush \(byteCount): \(result)")
         switch result {
         case .success:
             flushed.withLock { $0 += byteCount }
@@ -168,13 +148,11 @@ final class GenericPackageStreamingHandler: ChannelDuplexHandler {
     }
 
     private func finishAndClose() {
-        trace?.record("server own close after end")
         finish()
         context?.close(promise: nil)
     }
 
     private func finish(error: Error? = nil) {
-        trace?.record("server finish: stopped=\(stopped), error=\(String(describing: error))")
         guard !stopped else { return }
         stopped = true
         if let error {

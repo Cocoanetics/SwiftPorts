@@ -30,14 +30,12 @@ final class GenericPackageLoopbackServer: Sendable {
     }
 
     /// Chunked body with no Content-Length, so a bounded client must cancel from
-    /// received bytes. After `pauseAfterBytes` the writer waits for disconnect
-    /// before sending the rest, so a cancelled transfer cannot look like a full send.
-    ///
+    /// received bytes. After `pauseAfterBytes` the writer holds until disconnect,
+    /// so cancellation can be observed without racing the remainder of the body.
     static func startStreaming(
         chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>,
         reachedPause: StreamingWriteFinish = StreamingWriteFinish(), finished: StreamingWriteFinish,
-        trace: StreamingTransferTrace? = nil, pipeliningAssistance: Bool = false,
-        initialSendBufferBytes: CInt? = nil, reserveSendBuffer: Bool = true
+        initialSendBufferBytes: CInt? = nil
     ) async throws -> GenericPackageLoopbackServer {
         // Reserve the entire prefix, including HTTP framing, before writing it.
         // NIO 2.106.1 throws WSAEWOULDBLOCK from send/WSASend and closes the
@@ -58,7 +56,6 @@ final class GenericPackageLoopbackServer: Sendable {
                     channel.setOption(ChannelOptions.socketOption(.so_sndbuf), value: $0)
                 } ?? channel.eventLoop.makeSucceededVoidFuture()
                 let reserved = initial.flatMap {
-                    guard reserveSendBuffer else { return channel.eventLoop.makeSucceededVoidFuture() }
                     return channel.setOption(ChannelOptions.socketOption(.so_sndbuf), value: sendCapacity)
                     .flatMap { channel.getOption(ChannelOptions.socketOption(.so_sndbuf)) }
                     .flatMapThrowing { actualCapacity in
@@ -68,14 +65,11 @@ final class GenericPackageLoopbackServer: Sendable {
                     }
                 }
                 return reserved.flatMapThrowing {
-                    if let trace {
-                        try channel.pipeline.syncOperations.addHandler(StreamingSocketTraceHandler(trace: trace))
-                    }
                     try channel.pipeline.syncOperations.configureHTTPServerPipeline(
-                        withPipeliningAssistance: pipeliningAssistance)
+                        withPipeliningAssistance: false)
                     try channel.pipeline.syncOperations.addHandler(GenericPackageStreamingHandler(
                         chunks: chunks, pauseAfterBytes: pauseAfterBytes, flushed: flushed,
-                        reachedPause: reachedPause, finished: finished, trace: trace))
+                        reachedPause: reachedPause, finished: finished))
                 }
             }
         return try await finish(bootstrap, group: group)
