@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import HTTPTypes
 import Testing
 @testable import GitLab
 
@@ -9,7 +10,7 @@ import Testing
 struct WindowsStreamingTraceTests {
     /// Temporary matrix: old/small payload, pipelining on/off, Foundation/plain
     /// socket. Windows deliberately fails so diagnostic code cannot merge.
-    @Test(.timeLimit(.minutes(10)), arguments: Array(0..<8))
+    @Test(.timeLimit(.minutes(10)), arguments: Array(0..<16))
     func traceBothEnds(setup: Int) async throws {
         #if os(Windows)
         let repetitions = 1_000
@@ -18,8 +19,11 @@ struct WindowsStreamingTraceTests {
         #endif
         let small = setup & 1 != 0
         let pipelining = setup & 2 != 0
-        let plain = setup & 4 != 0
-        let label = "small=\(small) pipelining=\(pipelining) plain=\(plain)"
+        let actualAPI = setup & 8 != 0
+        let plain = !actualAPI && setup & 4 != 0
+        let serverTracing = !actualAPI || setup & 4 == 0
+        let label = "small=\(small) pipelining=\(pipelining) plain=\(plain) "
+            + "actualAPI=\(actualAPI) serverTracing=\(serverTracing)"
         var failures = 0
         for iteration in 0..<repetitions {
             let trace = StreamingTransferTrace()
@@ -28,10 +32,12 @@ struct WindowsStreamingTraceTests {
             let flushed = TestLockedBox(0)
             let server = try await GenericPackageLoopbackServer.startStreaming(
                 chunks: Array(repeating: chunk, count: 64), pauseAfterBytes: limit + chunk.count,
-                flushed: flushed, finished: StreamingWriteFinish(), trace: trace,
+                flushed: flushed, finished: StreamingWriteFinish(), trace: serverTracing ? trace : nil,
                 pipeliningAssistance: pipelining)
             let passed: Bool
-            if plain {
+            if actualAPI {
+                passed = await apiReceivesPastLimit(url: server.url, limit: limit, trace: trace)
+            } else if plain {
                 do {
                     let count = try await PlainStreamingClient.receive(from: server.url, limit: limit, trace: trace)
                     passed = count > limit
@@ -58,6 +64,25 @@ struct WindowsStreamingTraceTests {
         #else
         #expect(failures == 0, "\(summary)")
         #endif
+    }
+
+    private func apiReceivesPastLimit(url: URL, limit: Int, trace: StreamingTransferTrace) async -> Bool {
+        let api = APIClient(
+            configuration: Configuration(host: "gitlab.example.com", token: "gl-secret"),
+            session: URLSession(configuration: .ephemeral))
+        do {
+            _ = try await api.raw(
+                method: .get,
+                path: url.appendingPathComponent("projects/1/jobs/2/artifacts/big.log").absoluteString,
+                maxResponseBytes: limit)
+            trace.record("actual API unexpectedly returned response")
+        } catch APIError.responseTooLarge(_, let expected, _) {
+            trace.record("actual API responseTooLarge, expected: \(String(describing: expected))")
+            return expected == nil
+        } catch {
+            trace.record("actual API failure: \(error)")
+        }
+        return false
     }
 
     private func foundationReceivesPastLimit(url: URL, limit: Int, trace: StreamingTransferTrace) async -> Bool {
