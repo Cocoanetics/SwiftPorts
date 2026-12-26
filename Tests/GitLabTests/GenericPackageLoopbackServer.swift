@@ -48,6 +48,12 @@ final class GenericPackageLoopbackServer: Sendable {
             payload += chunk.count
             if payload >= pauseAfterBytes { break }
         }
+        #if os(Linux) || os(Android)
+        // SO_SNDBUF also covers kernel bookkeeping. With a 1 KiB receive window,
+        // the framed prefix alone stalls after two chunks despite getsockopt's
+        // doubled value. Leave another prefix's worth of send-memory headroom.
+        capacity *= 2
+        #endif
         let sendCapacity = ChannelOptions.Types.SocketOption.Value(capacity)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let bootstrap = ServerBootstrap(group: group)
@@ -59,7 +65,13 @@ final class GenericPackageLoopbackServer: Sendable {
                 let reserved = initial.flatMap {
                     return channel.setOption(ChannelOptions.socketOption(.so_sndbuf), value: sendCapacity)
                     .flatMap { channel.getOption(ChannelOptions.socketOption(.so_sndbuf)) }
-                    .flatMapThrowing { actualCapacity in
+                    .flatMapThrowing { reportedCapacity in
+                        #if os(Linux) || os(Android)
+                        // Linux reports twice the setsockopt request, even when capped.
+                        let actualCapacity = reportedCapacity / 2
+                        #else
+                        let actualCapacity = reportedCapacity
+                        #endif
                         guard actualCapacity >= sendCapacity else {
                             throw StreamingSendBufferError(requested: sendCapacity, actual: actualCapacity)
                         }
