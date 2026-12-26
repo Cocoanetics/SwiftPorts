@@ -10,6 +10,10 @@ import Testing
 @Suite(.serialized)
 struct BoundedRawResponseTests {
     private static let chunk = Data(repeating: 0x61, count: 64 * 1_024)
+    /// Limit plus one chunk fits every platform's socket send buffer, so the
+    /// loopback server gets it out however slowly the client reads (#365).
+    private static let streamedChunk = Data(repeating: 0x61, count: 8 * 1_024)
+    private static let streamedLimit = 16 * 1_024
 
     private func client(
         defaultHeaders: [String: String] = [:], holdingAfterFirstChunk: Bool = false,
@@ -67,10 +71,10 @@ struct BoundedRawResponseTests {
 
     @Test(.timeLimit(.minutes(1)))
     func streamedBodyPastTheLimitIsCancelled() async throws {
-        let chunk = Self.chunk
+        let chunk = Self.streamedChunk
         let chunks = Array(repeating: chunk, count: 64)
         let total = 64 * chunk.count
-        let limit = 256 * 1_024
+        let limit = Self.streamedLimit
         let flushed = TestLockedBox(0)
         let finished = StreamingWriteFinish()
         let server = try await GenericPackageLoopbackServer.startStreaming(
@@ -95,6 +99,70 @@ struct BoundedRawResponseTests {
         }
         finished.complete(flushed.withLock { $0 })
         await server.stop()
+    }
+
+    /// The order that broke `streamedBodyPastTheLimitIsCancelled` on Windows:
+    /// the server writes limit + one chunk before the client reads any of it.
+    @Test(.timeLimit(.minutes(1)))
+    func streamingServerOutlastsAClientThatHasNotReadYet() async throws {
+        let chunk = Self.streamedChunk
+        let pause = Self.streamedLimit + chunk.count
+        let reachedPause = StreamingWriteFinish()
+        let server = try await GenericPackageLoopbackServer.startStreaming(
+            chunks: Array(repeating: chunk, count: 64), pauseAfterBytes: pause, flushed: TestLockedBox(0),
+            reachedPause: reachedPause, finished: StreamingWriteFinish())
+        do {
+            let client = try await StalledHTTPClient.connect(to: server.url)
+            do {
+                #expect(try await reachedPause.value() == pause)
+            } catch {
+                await client.stop()
+                throw error
+            }
+            await client.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+        await server.stop()
+    }
+
+    /// Whatever error ends the transfer, more than the limit is `responseTooLarge`,
+    /// and a transfer that broke at the limit stays a transport error.
+    @Test(.timeLimit(.minutes(1)), arguments: [1_024, 1_025])
+    func brokenTransferIsTooLargeOnlyPastTheLimit(received: Int) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SilentURLProtocol.self]
+        let delegate = BoundedResponseDelegate(limit: 1_024)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let url = try #require(URL(string: "https://gitlab.example.com/file"))
+        let response = try #require(HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil))
+
+        let load = Task { try await delegate.load(URLRequest(url: url), in: session) }
+        var started: URLSessionDataTask?
+        while started == nil {
+            let tasks = await withCheckedContinuation { continuation in
+                session.getAllTasks { continuation.resume(returning: $0) }
+            }
+            started = tasks.first as? URLSessionDataTask
+            await Task.yield()
+        }
+        let task = try #require(started)
+        delegate.urlSession(session, dataTask: task, didReceive: response) { _ in }
+        delegate.urlSession(session, dataTask: task, didReceive: Data(repeating: 0x61, count: received))
+        delegate.urlSession(session, task: task, didCompleteWithError: URLError(.networkConnectionLost))
+
+        switch await load.result {
+        case .success(.tooLarge(announced: nil)):
+            #expect(received > 1_024)
+        case .failure(let error as URLError):
+            #expect(received == 1_024)
+            #expect(error.code == .networkConnectionLost)
+        case let other:
+            Issue.record("unexpected outcome \(other)")
+        }
     }
 
     @Test(.timeLimit(.minutes(1)))

@@ -23,6 +23,84 @@ extension GitClient {
         try await withRepository { try $0.reset(paths: paths, from: target) }
     }
 
+    /// Copy selected entries from `target`'s tree into the index (`git reset [<tree-ish>] [--] <paths>`).
+    /// Unlike `git_reset_default`, accepts raw trees (including `HEAD:sub`), interprets pathspecs
+    /// relative to `workingDirectory`, and keeps typechanges as single deltas.
+    package func resetPaths(_ paths: [String], from target: String = "HEAD") async throws {
+        try await withRepository { repository in
+            guard let repo = Self.handle(of: repository) else {
+                throw Libgit2Error(
+                    code: -1, klass: Int32(GIT_ERROR_REPOSITORY.rawValue),
+                    message: "cannot reach GitKit's repository handle to reset paths")
+            }
+            guard let rawToplevel = try repository.toplevel() else { return }
+            let toplevel = rawToplevel.count > 1 && rawToplevel.hasSuffix("/")
+                ? String(rawToplevel.dropLast())
+                : rawToplevel
+            let prefix = Self.invocationPrefix(toplevel: toplevel, workingDirectory: workingDirectory)
+            let specs = try paths.map { try ResetPathspec($0, prefix: prefix, toplevel: toplevel) }
+            let included = specs.filter { !$0.excluded }
+
+            var object: OpaquePointer?
+            guard git_revparse_single(&object, repo, target) == 0, let object else {
+                throw ResetPathError.cannotParseObject(target)
+            }
+            defer { git_object_free(object) }
+            var tree: OpaquePointer?
+            guard git_object_peel(&tree, object, GIT_OBJECT_TREE) == 0, let tree else {
+                throw ResetPathError.cannotParseObject(target)
+            }
+            defer { git_tree_free(tree) }
+
+            var index: OpaquePointer?
+            try Self.check(git_repository_index(&index, repo))
+            defer { git_index_free(index) }
+
+            var diffOptions = git_diff_options()
+            try Self.check(git_diff_options_init(&diffOptions, UInt32(GIT_DIFF_OPTIONS_VERSION)))
+            // Keep regular-file <-> symlink transitions as one delta; without this flag,
+            // libgit2 splits a typechange into DELETED followed by ADDED (on ignorecase=false),
+            // which would restore the tree entry and immediately delete it on the next delta.
+            diffOptions.flags |= UInt32(GIT_DIFF_INCLUDE_TYPECHANGE.rawValue)
+
+            var diff: OpaquePointer?
+            try Self.check(git_diff_tree_to_index(&diff, repo, tree, index, &diffOptions))
+            defer { git_diff_free(diff) }
+
+            for position in 0..<git_diff_num_deltas(diff) {
+                guard let delta = git_diff_get_delta(diff, position)?.pointee,
+                      let name = delta.old_file.path ?? delta.new_file.path else { continue }
+                let path = String(cString: name)
+                // With exclusions alone Git supplies an implicit match-all rooted
+                // at the repository, even when invoked in a subdirectory.
+                let selected = included.isEmpty || included.contains { $0.matches(path) }
+                guard selected, !specs.contains(where: { $0.excluded && $0.matches(path) }) else { continue }
+                // Remove conflict stages too; reset installs a stage-zero entry.
+                let removed = git_index_remove_bypath(index, name)
+                if removed != GIT_ENOTFOUND.rawValue { try Self.check(removed) }
+                if delta.old_file.mode != 0 {
+                    var entry = git_index_entry()
+                    entry.id = delta.old_file.id
+                    entry.mode = UInt32(delta.old_file.mode)
+                    entry.path = name
+                    try Self.check(git_index_add(index, &entry))
+                }
+            }
+            try Self.check(git_index_write(index))
+        }
+    }
+
+    /// Repository-relative prefix for `workingDirectory` under `toplevel`, ending with `/` when non-empty.
+    package static func invocationPrefix(toplevel: String, workingDirectory: URL) -> String {
+        let base = URL(fileURLWithPath: toplevel).resolvingSymlinksInPath().path
+        let cwd = workingDirectory.resolvingSymlinksInPath().path
+        guard cwd != base else { return "" }
+        let basePrefix = base.hasSuffix("/") ? base : base + "/"
+        guard cwd.hasPrefix(basePrefix) else { return "" }
+        let relative = String(cwd.dropFirst(basePrefix.count))
+        return relative.isEmpty ? "" : relative + "/"
+    }
+
     /// The lines of git's "Unstaged changes after reset:" list, in index order.
     ///
     /// Like git's `refresh_index`, this looks only at the paths in the index: an unmerged path

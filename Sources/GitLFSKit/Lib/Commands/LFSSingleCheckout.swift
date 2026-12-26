@@ -501,7 +501,14 @@ extension LFSSingleCheckout {
         case EACCES, EPERM: return "permission denied"
         case EISDIR: return "is a directory"
         case ENOTDIR: return "not a directory"
-        default: return String(cString: strerror(code))
+        default:
+            #if os(Windows)
+            var buffer = [CChar](repeating: 0, count: 256)
+            _ = strerror_s(&buffer, buffer.count, code)
+            return String(cString: buffer)
+            #else
+            return String(cString: strerror(code))
+            #endif
         }
     }
 }

@@ -32,8 +32,13 @@ final class GenericPackageLoopbackServer: Sendable {
     /// Chunked body with no Content-Length, so a bounded client must cancel from
     /// received bytes. After `pauseAfterBytes` the writer waits for disconnect
     /// before sending the rest, so a cancelled transfer cannot look like a full send.
+    ///
+    /// Keep `pauseAfterBytes` well under 64 KB, the default Windows send buffer:
+    /// up to swift-nio 2.106.1 a full buffer (`WSAEWOULDBLOCK`) counts as a failed
+    /// write there, so NIO closes the connection on a client that reads slowly (#365).
     static func startStreaming(
-        chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>, finished: StreamingWriteFinish
+        chunks: [Data], pauseAfterBytes: Int, flushed: TestLockedBox<Int>,
+        reachedPause: StreamingWriteFinish = StreamingWriteFinish(), finished: StreamingWriteFinish
     ) async throws -> GenericPackageLoopbackServer {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let bootstrap = ServerBootstrap(group: group)
@@ -42,7 +47,8 @@ final class GenericPackageLoopbackServer: Sendable {
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.configureHTTPServerPipeline()
                     try channel.pipeline.syncOperations.addHandler(GenericPackageStreamingHandler(
-                        chunks: chunks, pauseAfterBytes: pauseAfterBytes, flushed: flushed, finished: finished))
+                        chunks: chunks, pauseAfterBytes: pauseAfterBytes, flushed: flushed,
+                        reachedPause: reachedPause, finished: finished))
                 }
             }
         return try await finish(bootstrap, group: group)
