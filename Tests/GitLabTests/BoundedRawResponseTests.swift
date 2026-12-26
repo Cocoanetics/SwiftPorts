@@ -101,18 +101,6 @@ struct BoundedRawResponseTests {
         await server.stop()
     }
 
-    #if os(Windows)
-    // Temporary final-fixture evidence for #371; remove after the Windows job passes.
-    @Test(.timeLimit(.minutes(5)))
-    func finalStreamingFixturePassesFiftyConsecutiveInvocations() async throws {
-        for _ in 0..<50 {
-            try await streamedBodyPastTheLimitIsCancelled()
-            try await streamingServerOutlastsAClientThatHasNotReadYet()
-        }
-        print("FINAL FIXTURE: 50 consecutive cancellation and constrained-buffer invocations passed")
-    }
-    #endif
-
     /// Force the losing order from #365: reserve a tiny initial send buffer,
     /// never read, and require the complete prefix before closing the client.
     /// Without the capacity reservation Windows closes on WSAEWOULDBLOCK.
