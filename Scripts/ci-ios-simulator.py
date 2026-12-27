@@ -18,7 +18,6 @@ import time
 DEVICE = "iPhone 16"
 SIMULATOR_BOOT_TIMEOUT = 300
 SIMULATOR_SHUTDOWN_TIMEOUT = 60
-SIMULATOR_SERVICE_TIMEOUT = 30
 DESTINATION_DISCOVERY_TIMEOUT = 300
 PACKAGE_RESOLUTION_TIMEOUT = 1500
 TEST_SESSION_TIMEOUT = 1500
@@ -45,6 +44,15 @@ SMALLER_BUILD = (
     "ONLY_ACTIVE_ARCH=YES",
     "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
     "DEBUG_INFORMATION_FORMAT=dwarf",
+)
+# Keep platform-dependent behavior on iOS; portable suites remain covered by
+# the unfiltered macOS/Linux jobs. Full device compilation still covers every
+# target. See Docs/iOS-CI-Coverage.md for the audit and omitted-suite inventory.
+SIMULATOR_TEST_TARGETS = (
+    "ZipKitTests", "ForgeKitTests", "SwiftPortsTestSupportTests",
+    "TarKitTests", "XzKitTests", "Lz4KitTests",
+    "GitHubTests", "GitLabTests", "SwiftGitTests", "GitCommandTests",
+    "GitLFSKitTests", "SSHKitTests", "SSHKeygenTests", "FdTests",
 )
 TELEMETRY_INTERVAL = 30
 # How long one telemetry command may take on a starved runner.
@@ -291,34 +299,6 @@ def available_runtime(sdk):
     return runtime
 
 
-def prepare_simulator(udid):
-    """Persist launchd overrides on this job's fresh device, then verify the test boot."""
-    # --disabledJob is accepted by simctl but leaves these jobs enabled on the
-    # affected image (#344). Disable them in launchd's persistent store instead.
-    # Do this immediately after boot, before chronod starts the widget flood.
-    run("xcrun", "simctl", "boot", udid, timeout=SIMULATOR_BOOT_TIMEOUT)
-    for job in DISABLED_BOOT_JOBS:
-        run("xcrun", "simctl", "spawn", udid, "launchctl", "disable", f"system/{job}",
-            timeout=SIMULATOR_SERVICE_TIMEOUT)
-    # Disabling prevents the next launch; it does not stop an existing process.
-    run("xcrun", "simctl", "shutdown", udid, timeout=SIMULATOR_SHUTDOWN_TIMEOUT)
-    run("xcrun", "simctl", "boot", udid, timeout=SIMULATOR_BOOT_TIMEOUT)
-    disabled = run("xcrun", "simctl", "spawn", udid, "launchctl", "print-disabled", "system",
-                   timeout=SIMULATOR_SERVICE_TIMEOUT, capture=True)
-    listing = run("xcrun", "simctl", "spawn", udid, "launchctl", "list",
-                  timeout=SIMULATOR_SERVICE_TIMEOUT, capture=True)
-    print(disabled, flush=True)
-    print(listing, flush=True)
-    for job in DISABLED_BOOT_JOBS:
-        if not re.search(r'"' + re.escape(job) + r'"\s*=>\s*true\b', disabled):
-            raise RuntimeError(f"Simulator service is not disabled: {job}")
-        for line in listing.splitlines():
-            fields = line.split()
-            if len(fields) == 3 and fields[2] == job and fields[0] != "-":
-                raise RuntimeError(f"Disabled simulator service is still running: {job}")
-    print("Verified disabled simulator services: " + ", ".join(DISABLED_BOOT_JOBS), flush=True)
-
-
 def test():
     sdk = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version", capture=True)
     runtime = available_runtime(sdk)
@@ -334,10 +314,16 @@ def test():
     # Keep all Xcode products outside the checkout, including destination probes.
     build_root = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "SwiftPorts-iOS"
     common = ("xcodebuild", "-scheme", "SwiftPorts-Package",
-              "-derivedDataPath", str(build_root / "DerivedData"))
+              "-derivedDataPath", str(build_root / "DerivedData"),
+              "-packageCachePath", os.environ.get("SWIFTPORTS_PACKAGE_CACHE_PATH",
+                                                  str(build_root / "PackageCache")))
     # A clean runner resolves and downloads the full package graph here. Keep
     # that work out of the shorter destination-discovery budget.
     run(*common, "-resolvePackageDependencies", timeout=PACKAGE_RESOLUTION_TIMEOUT)
+    # Compile every SDK and test target, including those omitted from simulator
+    # execution. No signing is needed for this generic device compile gate.
+    run(*common, "-destination", "generic/platform=iOS", *SMALLER_BUILD,
+        "CODE_SIGNING_ALLOWED=NO", "build-for-testing", timeout=1500)
     # The new device is an eligible destination while it is still shut down.
     destinations = run(
         *common, "-showdestinations", timeout=DESTINATION_DISCOVERY_TIMEOUT, capture=True,
@@ -348,16 +334,22 @@ def test():
                and "error:" not in line for line in destinations.splitlines()):
         raise RuntimeError(f"SDK {sdk} simulator {udid} is absent from eligible scheme destinations")
     destination = ("-destination", f"platform=iOS Simulator,id={udid}", "-destination-timeout", "60")
-    run(*common, *destination, *SMALLER_BUILD, "build-for-testing", timeout=1500)
-    # First-boot background work must not compete with package resolution or
-    # compilation. Only prepare the simulator after the build succeeds (#344).
-    # bootstatus hangs on some images; the test launch below is the readiness gate.
-    prepare_simulator(udid)
+    selected = tuple(f"-only-testing:{target}" for target in SIMULATOR_TEST_TARGETS)
+    run(*common, *destination, *SMALLER_BUILD, *selected, "build-for-testing", timeout=1500)
+    # A fresh device's first boot loads the runner for minutes: on image
+    # 20261216.0451.1 the load average neared 500, and resolving or building
+    # alongside it never finished (#344). Boot only for the test run, and
+    # leave off the jobs that flooded that boot. The device comes first:
+    # simctl treats a leading option as the device name. bootstatus hangs
+    # indefinitely on some images even after boot exits successfully.
+    run("xcrun", "simctl", "boot", udid,
+        *(f"--disabledJob={job}" for job in DISABLED_BOOT_JOBS),
+        timeout=SIMULATOR_BOOT_TIMEOUT)
     # This is also the readiness gate for the simulator finishing that boot, so
     # the first test activity may take fifteen minutes. Afterwards, bound silent
     # stalls to five minutes while active suites can run longer. Keep a separate
     # overall cap even if tests continually make progress.
-    run(*common, *destination, "-parallel-testing-enabled", "NO",
+    run(*common, *destination, *selected, "-parallel-testing-enabled", "NO",
         "test-without-building", timeout=TEST_SESSION_TIMEOUT,
         test_activity_timeout=TEST_ACTIVITY_TIMEOUT, test_launch_timeout=TEST_LAUNCH_TIMEOUT)
     # Leave the job's cleanup steps an idle runner. A failed run keeps the

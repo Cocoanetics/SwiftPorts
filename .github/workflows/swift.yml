@@ -103,10 +103,9 @@ jobs:
         run: swift test -v --traits FTS5,SQLiteVec --filter fullTextSearchFTS5 --filter semanticSearchSQLiteVec --filter vec0BlobBind
 
   build-ios:
-    # Build + test on the iOS Simulator. Process-using SwiftGit
-    # integration tests are gated `#if os(macOS) || os(Linux)` so they
-    # don't compile here; the unit-shape suites in GitCommandTests,
-    # GitLabTests, GitHubTests, ZipKitTests still run.
+    # Compile every SDK and iOS test target for a generic device, then build
+    # and execute platform-dependent coverage on the simulator. Both gates
+    # fail this same required job. Audit: Docs/iOS-CI-Coverage.md.
     runs-on: xcode-27
     # Package resolution (~10-15 min), build-for-testing (~16) and tests
     # (~10) already took 29-43 minutes before swift-certificates,
@@ -161,11 +160,11 @@ jobs:
           echo "::error::Could not download iOS $SDK_VERSION on image ${ImageVersion:-unknown} after 3 attempts"; exit 1
       - name: Check simulator CI regression tests
         run: python3 -B -m unittest discover -s Scripts -p 'test_ci_ios_simulator.py' -v
-      - name: Test (iOS Simulator)
+      - name: Compile iOS and test simulator coverage
         run: python3 -B Scripts/ci-ios-simulator.py
       - name: Upload runner telemetry
-        # Load, memory, swap and the busiest processes every 30 s (#344).
-        if: failure() || cancelled()
+        # Keep passing runs too: compare post-boot load with the 300–600 baseline (#344).
+        if: always()
         timeout-minutes: 5
         uses: actions/upload-artifact@v7
         with:
