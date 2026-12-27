@@ -11,6 +11,7 @@ import Musl
 import Android
 #endif
 #if os(Windows)
+import ucrt
 import WinSDK
 #endif
 
@@ -226,7 +227,9 @@ extension GitCommand {
         default:
             code = ENOSYS
         }
-        return String(cString: strerror(code))
+        var buffer = [CChar](repeating: 0, count: 256)
+        _ = strerror_s(&buffer, buffer.count, code)
+        return String(cString: buffer)
     }
     #endif
 

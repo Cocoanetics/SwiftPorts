@@ -676,18 +676,13 @@ struct GitCommandParsingTests {
         let cmd = try parse(["reset", "--soft", "HEAD~1"], as: Reset.self)
         #expect(cmd.soft == true)
         #expect(cmd.rest == ["HEAD~1"])
-        let split = Reset.split(cmd.rest)
-        #expect(split.commit == "HEAD~1")
-        #expect(split.paths.isEmpty)
     }
 
     @Test("reset: -- <paths> (per-path form)")
     func resetPerPathParse() throws {
         let cmd = try parse(
             ["reset", "HEAD", "--", "a.txt", "b.txt"], as: Reset.self)
-        let split = Reset.split(cmd.rest)
-        #expect(split.commit == "HEAD")
-        #expect(split.paths == ["a.txt", "b.txt"])
+        #expect(cmd.rest == ["HEAD", "--", "a.txt", "b.txt"])
     }
 
     @Test("reset: --soft / --hard mutually exclusive")

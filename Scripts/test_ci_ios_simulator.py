@@ -26,9 +26,15 @@ RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
 UDID = "469F5BD3-0000-0000-0000-000000000000"
 
 
-def runtime(version="27.1", available=True):
-    return {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-"),
-            "version": version, "isAvailable": available}
+def runtime(version="27.1", available=True, devices=("iPhone 16", "iPhone 17"), suffix=""):
+    return {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-") + suffix,
+            "version": version, "isAvailable": available,
+            "supportedDeviceTypes": [{"name": name} for name in devices]}
+
+
+def duo_runtime(version="27.1"):
+    """The iPhone Duo's runtime: the same iOS version, but no other device."""
+    return runtime(version, devices=("iPhone Duo",), suffix="-iPhone19-4")
 
 
 class SimulatorTests(unittest.TestCase):
@@ -57,6 +63,22 @@ class SimulatorTests(unittest.TestCase):
         with patch.object(ci, "run", return_value=runtimes), contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(ci.available_runtime("27.0"))
 
+    def test_runtime_of_another_device_is_skipped(self):
+        self.assertEqual(ci.select_runtime([duo_runtime(), runtime()], "27.1"), RUNTIME)
+        runtimes = json.dumps({"runtimes": [duo_runtime(), runtime()]})
+        with patch.object(ci, "run", return_value=runtimes), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ci.available_runtime("27.1"), RUNTIME)
+
+    def test_version_match_that_cannot_run_the_device_is_none(self):
+        without_list = runtime()
+        del without_list["supportedDeviceTypes"]
+        for listed in (duo_runtime(), without_list):
+            with self.subTest(listed=listed):
+                with self.assertRaisesRegex(RuntimeError, "iPhone 16"):
+                    ci.select_runtime([listed], "27.1")
+                with patch.object(ci, "run", return_value=json.dumps({"runtimes": [listed]})):
+                    self.assertIsNone(ci.available_runtime("27.1"))
+
     def simulate(self, *, destinations=None, fail=()):
         def run(*command, **kwargs):
             for word in fail:
@@ -65,7 +87,7 @@ class SimulatorTests(unittest.TestCase):
             if "--show-sdk-version" in command:
                 return "27.1"
             if "runtimes" in command:
-                return json.dumps({"runtimes": [runtime("27.2"), runtime()]})
+                return json.dumps({"runtimes": [runtime("27.2"), duo_runtime(), runtime()]})
             if "devices" in command:
                 return json.dumps({"devices": {
                     RUNTIME: [{"name": "iPhone 18 Pro", "udid": "seeded-image-device",

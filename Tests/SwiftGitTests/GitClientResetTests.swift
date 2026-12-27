@@ -9,6 +9,7 @@ import Foundation
 import Testing
 import SwiftPortsTestSupport
 import ForgeKit
+import ShellKit
 @testable import SwiftGit
 
 @Suite("GitClient.reset")
@@ -134,6 +135,103 @@ struct GitClientResetTests {
         let unstaged = try runGit(["diff", "--name-only"], in: dir)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(unstaged == "a.txt")
+    }
+
+    @Test("resetPaths runs inside withRepository: enforces sandbox includes and GIT_CONFIG_*")
+    func resetPathsRespectsSandboxAndConfigOverrides() async throws {
+        let root = TestTemporaryDirectory.root
+            .appendingPathComponent("ResetSandbox-\(UUID().uuidString)")
+            .resolvingSymlinksInPath()
+        let outside = TestTemporaryDirectory.root
+            .appendingPathComponent("ResetSandboxOutside-\(UUID().uuidString)")
+            .resolvingSymlinksInPath()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+        }
+        let repo = root.appendingPathComponent("repo")
+        let home = root.appendingPathComponent("home")
+        for directory in [repo, home, outside] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try runGit(["init", "-b", "main"], in: repo)
+        try runGit(["config", "user.email", "t@e.com"], in: repo)
+        try runGit(["config", "user.name", "T"], in: repo)
+        try Data("1\n".utf8).write(to: repo.appendingPathComponent("a.txt"))
+        try runGit(["add", "a.txt"], in: repo)
+        try runGit(["commit", "-m", "init"], in: repo)
+        try Data("staged\n".utf8).write(to: repo.appendingPathComponent("a.txt"))
+        try runGit(["add", "a.txt"], in: repo)
+
+        let secret = outside.appendingPathComponent("secret.cfg")
+        try "[x]\n\ty = secret\n".write(to: secret, atomically: true, encoding: .utf8)
+
+        // 1. GIT_CONFIG_COUNT include outside sandbox must be denied (a direct git_repository_open ignores it).
+        let envCountShell = Shell(
+            environment: Environment(
+                variables: [
+                    "HOME": home.path,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "include.path",
+                    "GIT_CONFIG_VALUE_0": secret.path
+                ],
+                workingDirectory: repo.path),
+            sandbox: Sandbox.rooted(at: root))
+        await #expect(throws: Sandbox.Denial.self) {
+            try await envCountShell.withCurrent {
+                try await SwiftGit.GitClient(workingDirectory: repo).resetPaths(["a.txt"], from: "HEAD")
+            }
+        }
+        #expect(try runGit(["diff", "--cached", "--name-only"], in: repo)
+            .trimmingCharacters(in: .whitespacesAndNewlines) == "a.txt")
+
+        // 2. Malformed GIT_CONFIG_GLOBAL must fail (a direct git_repository_open ignores GIT_CONFIG_GLOBAL).
+        let broken = root.appendingPathComponent("broken.cfg")
+        try "[broken\n".write(to: broken, atomically: true, encoding: .utf8)
+        let brokenShell = Shell(
+            environment: Environment(
+                variables: [
+                    "HOME": home.path,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": broken.path
+                ],
+                workingDirectory: repo.path),
+            sandbox: Sandbox.rooted(at: root))
+        await #expect(throws: (any Error).self) {
+            try await brokenShell.withCurrent {
+                try await SwiftGit.GitClient(workingDirectory: repo).resetPaths(["a.txt"], from: "HEAD")
+            }
+        }
+        #expect(try runGit(["diff", "--cached", "--name-only"], in: repo)
+            .trimmingCharacters(in: .whitespacesAndNewlines) == "a.txt")
+
+        // 3. Local .git/config include outside sandbox must be denied by ConfigIncludeGate.
+        try runGit(["config", "include.path", secret.path], in: repo)
+        let localIncludeShell = Shell(
+            environment: Environment(
+                variables: ["HOME": home.path, "GIT_CONFIG_NOSYSTEM": "1"],
+                workingDirectory: repo.path),
+            sandbox: Sandbox.rooted(at: root))
+        await #expect(throws: Sandbox.Denial.self) {
+            try await localIncludeShell.withCurrent {
+                try await SwiftGit.GitClient(workingDirectory: repo).resetPaths(["a.txt"], from: "HEAD")
+            }
+        }
+        #expect(try runGit(["diff", "--cached", "--name-only"], in: repo)
+            .trimmingCharacters(in: .whitespacesAndNewlines) == "a.txt")
+    }
+
+    @Test("invocationPrefix handles root toplevel and directories outside toplevel safely")
+    func invocationPrefixEdgeCases() {
+        #expect(SwiftGit.GitClient.invocationPrefix(
+            toplevel: "/", workingDirectory: URL(fileURLWithPath: "/")) == "")
+        #expect(SwiftGit.GitClient.invocationPrefix(
+            toplevel: "/", workingDirectory: URL(fileURLWithPath: "/sub/dir")) == "sub/dir/")
+        #expect(SwiftGit.GitClient.invocationPrefix(
+            toplevel: "/repo", workingDirectory: URL(fileURLWithPath: "/repo2")) == "")
+        #expect(SwiftGit.GitClient.invocationPrefix(
+            toplevel: "/repo", workingDirectory: URL(fileURLWithPath: "/other")) == "")
     }
 }
 #endif

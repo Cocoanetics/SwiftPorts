@@ -17,8 +17,13 @@ extension GitClient {
             try Self.check(git_remote_init_callbacks(&callbacks, UInt32(GIT_REMOTE_CALLBACKS_VERSION)))
             callbacks.credentials = Self.remoteHeadsCredentials
             var provider = credentials
-            var copies = httpHeaders.map { strdup($0) }
-            defer { for copy in copies { free(copy) } }
+            var copies: [UnsafeMutablePointer<CChar>?] = httpHeaders.map { header in
+                let bytes = header.utf8CString
+                let copy = UnsafeMutablePointer<CChar>.allocate(capacity: bytes.count)
+                header.withCString { copy.initialize(from: $0, count: bytes.count) }
+                return copy
+            }
+            defer { for copy in copies { copy?.deallocate() } }
             return try withUnsafeMutablePointer(to: &provider) { payload in
                 callbacks.payload = UnsafeMutableRawPointer(payload)
                 return try copies.withUnsafeMutableBufferPointer { buffer in
