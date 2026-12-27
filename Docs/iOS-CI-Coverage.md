@@ -39,8 +39,8 @@ Every name below belongs to the test target in its row. Both desktop jobs in
 [the Swift workflow](../.github/workflows/swift.yml) build all tests, then run
 unfiltered `swift test -v --skip-build --no-parallel` (Linux additionally uses
 `--build-system native`). Neither job has a target/suite filter on that step.
-Thus **each suite in each row is included in both macOS and Linux test runs**;
-source-level platform guards and existing runtime skips still apply. This is
+The unfiltered steps include every suite compiled for their platform; the table
+identifies suites excluded by platform guards. Existing runtime skips still apply. This is
 a coverage-routing audit, not a claim that skipped tests executed. Entirely
 desktop-only suites in these targets were already absent from the simulator.
 All iOS-compilable targets below continue to compile in the device gate.
@@ -55,7 +55,8 @@ All iOS-compilable targets below continue to compile in the device gate.
 | Bzip2KitTests | `Bzip2KitTests` | Unfiltered package test step | Unfiltered package test step |
 | Bzip2Tests | `Bzip2ParsingTests` | Unfiltered package test step | Unfiltered package test step |
 | XzTests | `XzParsingTests` | Unfiltered package test step | Unfiltered package test step |
-| ZstdKitTests | `ZstdKitTests`, `ZstdLinkageTests` | Unfiltered package test step | Unfiltered package test step |
+| ZstdKitTests | `ZstdKitTests` | Unfiltered package test step | Unfiltered package test step |
+| ZstdKitTests | `ZstdLinkageTests` (macOS-only) | Unfiltered package test step | Not compiled (`#if os(macOS)`) |
 | ZstdTests | `ZstdParsingTests` | Unfiltered package test step | Unfiltered package test step |
 | Lz4Tests | `Lz4ParsingTests` | Unfiltered package test step | Unfiltered package test step |
 | JqKitTests | `JqKitTests` | Unfiltered package test step | Unfiltered package test step |

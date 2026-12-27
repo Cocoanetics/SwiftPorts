@@ -132,14 +132,17 @@ class SimulatorTests(unittest.TestCase):
         self.assertIn("platform=iOS Simulator,id=" + UDID, commands[test])
         self.assertEqual(run.call_args_list[shutdown].kwargs["timeout"], 60)
 
-    def test_build_makes_only_what_the_test_run_needs(self):
+    def test_both_builds_keep_the_reduced_load_settings(self):
         with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
             ci.test()
-        build = next(call.args for call in run.call_args_list if "build-for-testing" in call.args)
-        self.assertEqual(build[build.index("-jobs") + 1], "2")
-        for setting in ("COMPILER_INDEX_STORE_ENABLE=NO", "ONLY_ACTIVE_ARCH=YES",
-                        "GCC_GENERATE_DEBUGGING_SYMBOLS=NO", "DEBUG_INFORMATION_FORMAT=dwarf"):
-            self.assertIn(setting, build)
+        builds = [call.args for call in run.call_args_list if "build-for-testing" in call.args]
+        self.assertEqual(len(builds), 2)
+        for build in builds:
+            with self.subTest(destination=build[build.index("-destination") + 1]):
+                self.assertEqual(build[build.index("-jobs") + 1], "2")
+                for setting in ("COMPILER_INDEX_STORE_ENABLE=NO", "ONLY_ACTIVE_ARCH=YES",
+                                "GCC_GENERATE_DEBUGGING_SYMBOLS=NO", "DEBUG_INFORMATION_FORMAT=dwarf"):
+                    self.assertIn(setting, build)
 
     def test_full_device_compile_precedes_selected_simulator_build_and_execution(self):
         with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
