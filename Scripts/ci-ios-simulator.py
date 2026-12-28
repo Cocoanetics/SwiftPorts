@@ -45,6 +45,15 @@ SMALLER_BUILD = (
     "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
     "DEBUG_INFORMATION_FORMAT=dwarf",
 )
+# Keep platform-dependent behavior on iOS; portable suites remain covered by
+# the unfiltered macOS/Linux jobs. Full device compilation still covers every
+# target. See Docs/iOS-CI-Coverage.md for the audit and omitted-suite inventory.
+SIMULATOR_TEST_TARGETS = (
+    "ZipKitTests", "ForgeKitTests", "SwiftPortsTestSupportTests",
+    "TarKitTests", "XzKitTests", "Lz4KitTests",
+    "GitHubTests", "GitLabTests", "SwiftGitTests", "GitCommandTests",
+    "GitLFSKitTests", "SSHKitTests", "SSHKeygenTests", "FdTests",
+)
 TELEMETRY_INTERVAL = 30
 # How long one telemetry command may take on a starved runner.
 TELEMETRY_COMMAND_TIMEOUT = 20
@@ -305,10 +314,16 @@ def test():
     # Keep all Xcode products outside the checkout, including destination probes.
     build_root = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "SwiftPorts-iOS"
     common = ("xcodebuild", "-scheme", "SwiftPorts-Package",
-              "-derivedDataPath", str(build_root / "DerivedData"))
+              "-derivedDataPath", str(build_root / "DerivedData"),
+              "-packageCachePath", os.environ.get("SWIFTPORTS_PACKAGE_CACHE_PATH",
+                                                  str(build_root / "PackageCache")))
     # A clean runner resolves and downloads the full package graph here. Keep
     # that work out of the shorter destination-discovery budget.
     run(*common, "-resolvePackageDependencies", timeout=PACKAGE_RESOLUTION_TIMEOUT)
+    # Compile every SDK and test target, including those omitted from simulator
+    # execution. No signing is needed for this generic device compile gate.
+    run(*common, "-destination", "generic/platform=iOS", *SMALLER_BUILD,
+        "CODE_SIGNING_ALLOWED=NO", "build-for-testing", timeout=1500)
     # The new device is an eligible destination while it is still shut down.
     destinations = run(
         *common, "-showdestinations", timeout=DESTINATION_DISCOVERY_TIMEOUT, capture=True,
@@ -319,7 +334,8 @@ def test():
                and "error:" not in line for line in destinations.splitlines()):
         raise RuntimeError(f"SDK {sdk} simulator {udid} is absent from eligible scheme destinations")
     destination = ("-destination", f"platform=iOS Simulator,id={udid}", "-destination-timeout", "60")
-    run(*common, *destination, *SMALLER_BUILD, "build-for-testing", timeout=1500)
+    selected = tuple(f"-only-testing:{target}" for target in SIMULATOR_TEST_TARGETS)
+    run(*common, *destination, *SMALLER_BUILD, *selected, "build-for-testing", timeout=1500)
     # A fresh device's first boot loads the runner for minutes: on image
     # 20261216.0451.1 the load average neared 500, and resolving or building
     # alongside it never finished (#344). Boot only for the test run, and
@@ -333,7 +349,7 @@ def test():
     # the first test activity may take fifteen minutes. Afterwards, bound silent
     # stalls to five minutes while active suites can run longer. Keep a separate
     # overall cap even if tests continually make progress.
-    run(*common, *destination, "-parallel-testing-enabled", "NO",
+    run(*common, *destination, *selected, "-parallel-testing-enabled", "NO",
         "test-without-building", timeout=TEST_SESSION_TIMEOUT,
         test_activity_timeout=TEST_ACTIVITY_TIMEOUT, test_launch_timeout=TEST_LAUNCH_TIMEOUT)
     # Leave the job's cleanup steps an idle runner. A failed run keeps the

@@ -117,7 +117,7 @@ class SimulatorTests(unittest.TestCase):
         test = next(i for i, command in enumerate(commands) if "test-without-building" in command)
         shutdown = commands.index(("xcrun", "simctl", "shutdown", UDID))
         self.assertLess(resolution, discovery)
-        self.assertLess(discovery, build)
+        self.assertLess(build, discovery)
         self.assertLess(build, boot)
         self.assertEqual(test, boot + 1)
         self.assertEqual(shutdown, len(commands) - 1)
@@ -132,14 +132,55 @@ class SimulatorTests(unittest.TestCase):
         self.assertIn("platform=iOS Simulator,id=" + UDID, commands[test])
         self.assertEqual(run.call_args_list[shutdown].kwargs["timeout"], 60)
 
-    def test_build_makes_only_what_the_test_run_needs(self):
+    def test_both_builds_keep_the_reduced_load_settings(self):
         with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
             ci.test()
-        build = next(call.args for call in run.call_args_list if "build-for-testing" in call.args)
-        self.assertEqual(build[build.index("-jobs") + 1], "2")
-        for setting in ("COMPILER_INDEX_STORE_ENABLE=NO", "ONLY_ACTIVE_ARCH=YES",
-                        "GCC_GENERATE_DEBUGGING_SYMBOLS=NO", "DEBUG_INFORMATION_FORMAT=dwarf"):
-            self.assertIn(setting, build)
+        builds = [call.args for call in run.call_args_list if "build-for-testing" in call.args]
+        self.assertEqual(len(builds), 2)
+        for build in builds:
+            with self.subTest(destination=build[build.index("-destination") + 1]):
+                self.assertEqual(build[build.index("-jobs") + 1], "2")
+                for setting in ("COMPILER_INDEX_STORE_ENABLE=NO", "ONLY_ACTIVE_ARCH=YES",
+                                "GCC_GENERATE_DEBUGGING_SYMBOLS=NO", "DEBUG_INFORMATION_FORMAT=dwarf"):
+                    self.assertIn(setting, build)
+
+    def test_full_device_compile_precedes_selected_simulator_build_and_execution(self):
+        with self.simulate() as run, contextlib.redirect_stdout(io.StringIO()):
+            ci.test()
+        builds = [call for call in run.call_args_list if "build-for-testing" in call.args]
+        self.assertEqual(len(builds), 2)
+        device, simulator = builds
+        self.assertIn("generic/platform=iOS", device.args)
+        self.assertIn("CODE_SIGNING_ALLOWED=NO", device.args)
+        self.assertFalse(any(arg.startswith("-only-testing:") for arg in device.args))
+        execute = next(call for call in run.call_args_list if "test-without-building" in call.args)
+        expected = {f"-only-testing:{target}" for target in ci.SIMULATOR_TEST_TARGETS}
+        self.assertIn("-only-testing:ZipKitTests", expected)
+        self.assertIn("-only-testing:ForgeKitTests", expected)
+        for call in (simulator, execute):
+            self.assertEqual({arg for arg in call.args if arg.startswith("-only-testing:")}, expected)
+            self.assertNotIn("CODE_SIGNING_ALLOWED=NO", call.args)
+        for call in builds:
+            self.assertEqual(call.kwargs["timeout"], 1500)
+            self.assertEqual(call.args[call.args.index("-jobs") + 1], "2")
+        self.assertEqual(sum("boot" in call.args for call in run.call_args_list), 1)
+        self.assertFalse(any("spawn" in call.args for call in run.call_args_list))
+
+    def test_either_compile_failure_fails_the_job_before_boot_or_test(self):
+        for destination in ("generic/platform=iOS", f"platform=iOS Simulator,id={UDID}"):
+            with self.subTest(destination=destination), self.simulate() as run:
+                simulated = run.side_effect
+
+                def observe(*command, **kwargs):
+                    if "build-for-testing" in command and destination in command:
+                        raise RuntimeError("compile failed")
+                    return simulated(*command, **kwargs)
+
+                run.side_effect = observe
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "compile failed"):
+                    ci.test()
+                self.assertFalse(any("boot" in call.args or "test-without-building" in call.args
+                                     for call in run.call_args_list))
 
     def test_telemetry_keeps_sampling_through_the_build_and_the_test_run(self):
         sampled = threading.Event()
@@ -166,7 +207,7 @@ class SimulatorTests(unittest.TestCase):
                     patch.dict(os.environ, {"RUNNER_TEMP": directory}), contextlib.redirect_stdout(output):
                 self.assertEqual(ci.main(), 0)
             recorded = Path(directory, ci.TELEMETRY_FILE).read_text()
-        self.assertEqual(covered, ["build-for-testing", "test-without-building"])
+        self.assertEqual(covered, ["build-for-testing", "build-for-testing", "test-without-building"])
         self.assertIn("=== details", recorded)
         self.assertIn("[telemetry] summary", output.getvalue())
 
@@ -255,7 +296,8 @@ class SimulatorTests(unittest.TestCase):
             with self.subTest(destinations=destinations), self.simulate(destinations=destinations) as run:
                 with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "absent"):
                     ci.test()
-                self.assertFalse(any("build-for-testing" in call.args for call in run.call_args_list))
+                self.assertFalse(any("build-for-testing" in call.args and "generic/platform=iOS" not in call.args
+                                     for call in run.call_args_list))
                 self.assertFalse(any("boot" in call.args for call in run.call_args_list))
 
     def test_failure_reports_image_and_diagnostics(self):

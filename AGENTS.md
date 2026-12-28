@@ -131,8 +131,12 @@ GitHub Actions workflow at `.github/workflows/swift.yml` runs on push
 to `main` and PRs. Matrix:
 
 - **macOS** — `xcode-27` runner (Xcode 27.0, Swift 6.4), `swift build && swift test`
-- **iOS Simulator** — same runner, `xcodebuild test` against the auto-generated
-  `SwiftPorts-Package` umbrella scheme
+- **iOS** — same runner, unfiltered `build-for-testing` of the auto-generated
+  `SwiftPorts-Package` scheme for a generic iOS device, then simulator build
+  and execution of `SIMULATOR_TEST_TARGETS` in `Scripts/ci-ios-simulator.py`.
+  New test targets with iOS-dependent behavior must be added to that selection;
+  unlisted targets compile for iOS but do not run on the simulator. See
+  [Docs/iOS-CI-Coverage.md](Docs/iOS-CI-Coverage.md).
 - **Linux** — `swift:6.4.2-jammy` container, full `swift build && swift test`
 - **Windows** — `windows-latest` + `SwiftyLab/setup-swift` (Swift 6.4.2), full
   `swift build --build-tests` + `swift test` (libgit2 C deps via vcpkg)
