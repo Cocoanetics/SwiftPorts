@@ -21,6 +21,22 @@ import Testing
         #expect(repo.source == nil)
     }
 
+    @Test(arguments: [(true, false), (false, true)])
+    func decodesIdentityAndStateFlags(archived: Bool, disabled: Bool) throws {
+        let data = try FixtureLoader.data("repo_octocat_hello_world")
+        var json = try #require(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["archived"] = archived
+        json["disabled"] = disabled
+        let repo = try JSONDecoder.gitHub().decode(
+            Repository.self, from: JSONSerialization.data(withJSONObject: json))
+
+        #expect(repo.id == 1_296_269)
+        #expect(repo.defaultBranch == "master")
+        #expect(repo.archived == archived)
+        #expect(repo.disabled == disabled)
+    }
+
     @Test func decodesForkParentAndSource() throws {
         let data = try FixtureLoader.data("repo_fork_libgit2")
         let repo = try JSONDecoder.gitHub().decode(Repository.self, from: data)
