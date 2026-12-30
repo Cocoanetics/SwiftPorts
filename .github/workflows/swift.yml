@@ -22,7 +22,15 @@ concurrency:
 jobs:
 
   build-macos:
-    runs-on: xcode-27
+    # GitHub first. MC opts in one job on one retry of this run.
+    # The signal value is the PR head SHA (push: github.sha), not the runner label.
+    runs-on: >-
+      ${{ github.run_attempt != '1' &&
+          ((github.event_name == 'push' && github.ref_type == 'branch') ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          vars[format('MC_TART_BUILD_MACOS_{0}_{1}', github.run_id, github.run_attempt)] == (github.event.pull_request.head.sha || github.sha) &&
+          format('mc-tart-build-macos-{0}-{1}', github.run_id, github.run_attempt) ||
+          'xcode-27' }}
     # Build (~10 min), link-portability release build (~9), tests (~21),
     # LFS consumer (~4) and the SQLite traits rebuild (~3+) total about
     # 50 minutes on hosted runners; 45 cancelled the traits step (#331).
@@ -106,7 +114,15 @@ jobs:
     # Compile every SDK and iOS test target for a generic device, then build
     # and execute platform-dependent coverage on the simulator. Both gates
     # fail this same required job. Audit: Docs/iOS-CI-Coverage.md.
-    runs-on: xcode-27
+    # GitHub first. MC opts in one job on one retry of this run.
+    # The signal value is the PR head SHA (push: github.sha), not the runner label.
+    runs-on: >-
+      ${{ github.run_attempt != '1' &&
+          ((github.event_name == 'push' && github.ref_type == 'branch') ||
+           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+          vars[format('MC_TART_BUILD_IOS_{0}_{1}', github.run_id, github.run_attempt)] == (github.event.pull_request.head.sha || github.sha) &&
+          format('mc-tart-build-ios-{0}-{1}', github.run_id, github.run_attempt) ||
+          'xcode-27' }}
     # Package resolution (~10-15 min), build-for-testing (~16) and tests
     # (~10) already took 29-43 minutes before swift-certificates,
     # swift-asn1 and SigstoreKit joined the build (#342), and 45 cancelled
