@@ -5,6 +5,7 @@ import Foundation
 public struct WorkflowJob: Codable, Sendable, Identifiable {
     public let id: Int
     public let runId: Int
+    public let runAttempt: Int?
     public let runUrl: URL
     public let nodeId: String
     public let headSha: String
@@ -18,7 +19,10 @@ public struct WorkflowJob: Codable, Sendable, Identifiable {
     public let name: String
     public let steps: [WorkflowJobStep]?
     public let labels: [String]?
+    public let runnerId: Int?
     public let runnerName: String?
+    public let runnerGroupId: Int?
+    public let runnerGroupName: String?
     public let workflowName: String?
     public let headBranch: String?
 }
