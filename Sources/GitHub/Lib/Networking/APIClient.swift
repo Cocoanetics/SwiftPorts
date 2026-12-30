@@ -370,7 +370,7 @@ public actor APIClient {
 
     // MARK: Decoding
 
-    private func decode<T: Decodable>(_ type: T.Type, from r: APIResponse) throws -> T {
+    func decode<T: Decodable>(_ type: T.Type, from r: APIResponse) throws -> T {
         do {
             return try JSONDecoder.gitHub().decode(T.self, from: r.body)
         } catch {
